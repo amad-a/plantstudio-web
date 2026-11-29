@@ -21,6 +21,8 @@
         Without it, saved edits may not be picked up; use <button id="manualReload">Reload engine</button>.
       </div>
 
+      <div class="lab-grid">
+      <section class="viewer" aria-label="Plant">
       <div class="toolbar">
         <label class="grow-1">Plant
           <select id="plant"><option>loading…</option></select>
@@ -73,10 +75,14 @@
         <div class="legend"><span class="key biomass"></span>target weight (% of mature) <span class="key parts"></span>parts created <span class="muted">· click the chart to jump to a day</span></div>
         <div id="stats" class="stats"></div>
       </div>
+      </section>
 
+      <section class="info" aria-label="Guide">
       <menu role="tablist" id="tabs"></menu>
       <div class="window tab-window" role="tabpanel">
         <div class="window-body" id="panel"></div>
+      </div>
+      </section>
       </div>
     </div>
 
