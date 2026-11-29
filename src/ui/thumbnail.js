@@ -46,8 +46,14 @@ export function centerAtScale(size, scale, width, height) {
 
 // `background` is optional: { color } to clear with instead of white, and { tile } (from
 // makeTile) to repeat behind the plant.
-export function paintPlant(canvas, plant, { scale, x, y }, options = DRAW_MODES.solids, background = {}) {
+export function paintPlant(canvas, plant, frame, options = DRAW_MODES.solids, background = {}) {
   const { raster, turtle } = painterFor(canvas);
+  drawPlantInto(raster, turtle, plant, frame, options, background);
+  show(canvas, raster);
+}
+
+// The drawing itself, without a canvas: tools/render-video.mjs uses it in Node.
+export function drawPlantInto(raster, turtle, plant, { scale, x, y }, options = DRAW_MODES.solids, background = {}) {
   raster.clear(background.color ?? WHITE);
   raster.owner = 1; // marks the plant's pixels, so a tiled background fills only the rest
   POSING.drawingForOutput = true;
@@ -58,7 +64,6 @@ export function paintPlant(canvas, plant, { scale, x, y }, options = DRAW_MODES.
     raster.owner = 0;
   }
   if (background.tile) fillBehind(raster, background.tile);
-  show(canvas, raster);
 }
 
 // An image made into a wallpaper tile: shrunk to `width` pixels across (0 keeps its own

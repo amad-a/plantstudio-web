@@ -123,6 +123,20 @@ Limits on accuracy:
 - OBJ export, the wizard and the breeder are ported from the Pascal and have behavior tests,
   but no reference run behind them, and OBJ files haven't been opened in a 3D program.
 
+## Videos
+
+`tools/render-video.mjs` grows a plant with the engine, overgrowth included, and pipes each
+day's pixels into ffmpeg, so the video has the pixels the page draws. It makes ProRes 4444 by
+default, which every Mac player and editor reads correctly; `--format lossless` is bit-exact
+RGB H.264, which only VLC, mpv and IINA read correctly. It needs Node and ffmpeg.
+
+```sh
+node tools/render-video.mjs --list                       # the bundled plants
+node tools/render-video.mjs phlox --size 3840x2160      # 4K ProRes 4444, +150 days at 3% a day
+node tools/render-video.mjs thistle --mode swell --draw boxes --bg '#ffe8f0' --format lossless
+node tools/render-video.mjs --help                       # every option
+```
+
 ## Tests
 
 ```sh

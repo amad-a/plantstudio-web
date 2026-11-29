@@ -197,9 +197,12 @@ export class RasterSurface {
     const color = item.backFacing ? item.backColor : item.foreColor;
     const options = this.options;
     if (options.wireFrame) {
-      raster.line(ax, ay, bx, by, color);
-      raster.line(bx, by, cx, cy, color);
-      raster.line(cx, cy, ax, ay, color);
+      // outlineWidth isn't in the original (its outlines are always 1 pixel); the video
+      // tool sets it to thicken boxes and wire frames.
+      const width = options.outlineWidth ?? 1;
+      raster.line(ax, ay, bx, by, color, width);
+      raster.line(bx, by, cx, cy, color, width);
+      raster.line(cx, cy, ax, ay, color, width);
       return;
     }
     raster.fillTriangle(ax, ay, bx, by, cx, cy, color);
