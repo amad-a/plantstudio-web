@@ -123,6 +123,29 @@ Limits on accuracy:
 - OBJ export, the wizard and the breeder are ported from the Pascal and have behavior tests,
   but no reference run behind them, and OBJ files haven't been opened in a 3D program.
 
+## Plant lab
+
+`plant-lab.html` is a page for learning the engine by changing it. Keep it open beside your
+editor:
+
+```sh
+node tools/plant-lab.mjs      # serves the repo at http://127.0.0.1:8124/plant-lab.html and opens it
+```
+
+- **Knobs** for size, colours, growth, age, nodes, angles and drawing. They change a plant's
+  parameters in the browser only and never touch the `.pla` files.
+- **A reference sheet** for each topic: what happens, each parameter's "code" button (every line
+  that reads it), the main functions (they open in your editor), and edits to try.
+- **Live reload.** Save any file under `src/` and the drawing is redone with your code.
+  The engine runs in a Web Worker, so a mistake can't take the page down. Syntax errors show
+  their file and line (from `node --check`), runtime errors show the line that threw, and an
+  endless loop is stopped after a timeout. The last working picture stays up meanwhile.
+- **Turn and zoom the picture.** Drag to turn the plant, shift- or right-drag to move it, and
+  scroll or pinch to zoom toward the cursor. The arrow keys, + and − also work, and
+  double-click or 0 resets the view.
+- **Compare with last commit** draws the same plant with the code from `git HEAD` beside
+  yours, and counts the pixels that differ.
+
 ## Videos
 
 `tools/render-video.mjs` grows a plant with the engine, overgrowth included, and pipes each

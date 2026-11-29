@@ -1,0 +1,312 @@
+// Runs the engine for plant-lab.html, off the page's thread. The page starts a fresh
+// worker every time you save an engine file, so each one imports the code as it is
+// now, and if your edit loops forever the page can stop this worker and keep going.
+//
+// The engine is imported from `?base=` (default: the working copy; /lab/head/ is the
+// last commit, served by tools/plant-lab.mjs), so the same worker can draw both.
+
+const BASE = new URL(self.location.href).searchParams.get('base') || './';
+const LIBRARIES = ['Wildflowers', 'Garden flowers', 'Garden plants', 'Bushes and shrubs', 'Grassy plants', 'New version 2 plants', 'Strange breeder plants'];
+const NEEDS = {
+  'src/model/plant.js': ['parsePlantFile'],
+  'src/model/params.js': ['PARAMS'],
+  'src/model/turtle.js': ['Turtle', 'DRAW_MODES'],
+  'src/model/surface.js': ['Raster', 'RasterSurface'],
+  'src/model/support.js': ['rgb', 'calcSCurveCoeffs', 'scurve'],
+  'src/model/parts.js': ['POSING'],
+};
+
+let E = null; // every export the engine files have, merged
+let FIELDS = [], BY_ID = new Map();
+const libraries = new Map(); // name -> plants, as parsed (never grown further)
+let grown = null; // { key, plant, base, parts: [] } kept between renders
+let current = 0; // id of the job that's allowed to keep running
+
+function post(message, transfer) {
+  self.postMessage(message, transfer ?? []);
+}
+
+function describe(error, phase) {
+  return {
+    type: 'error', phase,
+    name: error?.name ?? 'Error',
+    message: error?.message ?? String(error),
+    stack: error?.stack ?? '',
+  };
+}
+
+async function init() {
+  E = {};
+  for (const [file, names] of Object.entries(NEEDS)) {
+    let module;
+    try {
+      module = await import(new URL(BASE + file, self.location.href).href);
+    } catch (error) {
+      // A syntax error in any file the engine imports lands here, named for the file
+      // that imported it; the page also gets the exact place from the server's check.
+      const failure = describe(error, 'import');
+      failure.file = file;
+      throw Object.assign(new Error(failure.message), { lab: failure });
+    }
+    for (const name of names) {
+      if (!(name in module)) throw Object.assign(new Error(`${file} doesn't export "${name}" any more, and the lab needs it`), { name: 'LabError' });
+    }
+    Object.assign(E, module);
+  }
+  FIELDS = E.PARAMS.filter((param) => param.type !== 'header');
+  BY_ID = new Map(FIELDS.map((param) => [param.id, param]));
+  const groups = [];
+  for (const name of LIBRARIES) {
+    const plants = await library(name);
+    groups.push({ library: name, plants: plants.map((plant) => plant.name) });
+  }
+  return {
+    groups,
+    fields: FIELDS.map(({ id, name, type, path, unit, hint, lower, upper, also, section, scurve, def }) =>
+      ({ id, name, type, path, unit, hint, lower, upper, also: also ?? [], section, scurve: !!scurve, def })),
+  };
+}
+
+// Plant files always come from the working copy, so the comparison is code against code.
+async function library(name) {
+  if (!libraries.has(name)) {
+    const response = await fetch(new URL(`data/${encodeURIComponent(name)}.pla`, self.location.href), { cache: 'no-store' });
+    if (!response.ok) throw new Error(`Couldn't load data/${name}.pla (${response.status})`);
+    const text = new TextDecoder('windows-1252').decode(await response.arrayBuffer());
+    libraries.set(name, E.parsePlantFile(text).plants);
+  }
+  return libraries.get(name);
+}
+
+async function findPlant(job) {
+  const plants = await library(job.library);
+  const plant = plants.find((each) => each.name === job.plant);
+  if (!plant) throw new Error(`No plant "${job.plant}" in ${job.library}`);
+  return plant;
+}
+
+function plainValue(param, value) {
+  if (param.type === 'tdo') return value?.name ?? '';
+  if (param.scurve) return { x1: value.x1, y1: value.y1, x2: value.x2, y2: value.y2 };
+  return value;
+}
+
+async function plantInfo(job) {
+  const plant = await findPlant(job);
+  const values = {};
+  for (const param of FIELDS) {
+    try { values[param.id] = plainValue(param, plant.get(param)); } catch { /* path gone */ }
+  }
+  return { values, maturity: plant.pGeneral.ageAtMaturity };
+}
+
+// ------------------------------------------------------------------ growing
+
+function applyOverrides(plant, overrides) {
+  const skipped = [];
+  for (const [id, value] of Object.entries(overrides ?? {})) {
+    const param = BY_ID.get(id);
+    if (!param || param.type === 'tdo') { skipped.push(id); continue; }
+    plant.set(param, param.scurve ? { ...plant.get(param), ...value } : value);
+  }
+  const g = plant.pGeneral;
+  g.ageAtWhichFloweringStarts = Math.min(g.ageAtWhichFloweringStarts, g.ageAtMaturity);
+  for (const curve of [g.growthSCurve, plant.pFruit.sCurveParams, plant.pLeaf.sCurveParams]) E.calcSCurveCoeffs(curve);
+  return skipped;
+}
+
+const growthKey = (job) => JSON.stringify([job.library, job.plant, job.overrides, job.overgrowth]);
+
+async function plantFor(job) {
+  const key = growthKey(job);
+  if (grown?.key !== key) {
+    const plant = (await findPlant(job)).copy();
+    const skipped = applyOverrides(plant, job.overrides);
+    const { days, rate, mode } = job.overgrowth;
+    Object.assign(plant.overgrowth, { days, rate: rate / 100, swell: mode === 'swell', wake: mode === 'wake' });
+    plant.reset();
+    grown = { key, plant, skipped, parts: [0], fits: new Map() };
+  }
+  return grown;
+}
+
+// Grows forward from where the plant is when it can, and from day 0 when it has to.
+function growTo(state, age) {
+  const { plant } = state;
+  const target = Math.max(0, Math.min(age, plant.lastDay()));
+  if (target < plant.age) plant.reset();
+  while (plant.age < target) {
+    plant.nextDay();
+    state.parts[plant.age] = plant.partsCreated;
+  }
+}
+
+// The weight the plant aims for each day, from Plant.nextDay's own formula.
+function targetCurve(plant) {
+  const g = plant.pGeneral, out = [];
+  for (let day = 0; day <= plant.lastDay(); day++) {
+    let total = Math.max(0, Math.min(100, 100 * E.scurve(day / g.ageAtMaturity, g.growthSCurve.c1, g.growthSCurve.c2)));
+    const past = day - g.ageAtMaturity + 1;
+    if (past > 0) total *= (1 + plant.overgrowth.rate) ** past;
+    out.push(Number.isFinite(total) ? total : 0);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ drawing
+
+const rasters = new Map();
+function rasterFor(width, height) {
+  const key = `${width}x${height}`;
+  if (!rasters.has(key)) {
+    const raster = new E.Raster(width, height);
+    const surface = new E.RasterSurface(raster);
+    rasters.set(key, { raster, surface, turtle: new E.Turtle(surface) });
+  }
+  return rasters.get(key);
+}
+
+// The frame that fits the plant, measured unturned, so turning it in the viewer keeps
+// its base and scale where they are instead of refitting at every angle.
+function frameFor(plant, job) {
+  const turned = [plant.xRotation, plant.yRotation, plant.zRotation];
+  plant.xRotation = plant.yRotation = plant.zRotation = 0;
+  let b;
+  try { b = plant.measure(1, 0, 0); } finally { [plant.xRotation, plant.yRotation, plant.zRotation] = turned; }
+  const width = Math.max(1, b.right - b.left), height = Math.max(1, b.bottom - b.top);
+  const scale = Math.min(job.width / width, job.height / height) * 0.9;
+  return { scale, x: (job.width - width * scale) / 2 - b.left * scale, y: (job.height - height * scale) / 2 - b.top * scale };
+}
+
+// Zoom keeps the middle of the picture in place; pan then moves it, in pixels.
+function viewed(frame, job) {
+  const zoom = job.zoom || 1, cx = job.width / 2, cy = job.height / 2;
+  const pan = job.pan ?? { x: 0, y: 0 };
+  return { scale: frame.scale * zoom, x: cx - (cx - frame.x) * zoom + pan.x, y: cy - (cy - frame.y) * zoom + pan.y };
+}
+
+// With "fit the last day", the frame is measured once on a copy grown all the way.
+function fixedFrame(state, job) {
+  const key = JSON.stringify([job.width, job.height]);
+  if (!state.fits.has(key)) {
+    const probe = state.plant.copy();
+    probe.overgrowth = { ...state.plant.overgrowth };
+    probe.setAge(probe.lastDay());
+    state.fits.set(key, frameFor(probe, job));
+  }
+  return state.fits.get(key);
+}
+
+const hex = (text) => {
+  const n = parseInt(String(text).replace('#', ''), 16) || 0;
+  return E.rgb(n >> 16, n >> 8, n);
+};
+
+// Counts parts as they draw, by wrapping each part class's draw method for one pass.
+function countingDraws(run) {
+  const counts = {};
+  const targets = [['Internode', 'draw', 'stems'], ['Leaf', 'drawWithDirection', 'leaves'], ['Meristem', 'draw', 'buds'],
+    ['Inflorescence', 'draw', 'inflorescences'], ['FlowerFruit', 'draw', 'flowers & fruit']];
+  const restore = [];
+  for (const [cls, method, label] of targets) {
+    const proto = E[cls]?.prototype;
+    if (!proto || typeof proto[method] !== 'function') continue;
+    const original = proto[method];
+    counts[label] = 0;
+    proto[method] = function (...args) { counts[label]++; return original.apply(this, args); };
+    restore.push(() => { proto[method] = original; });
+  }
+  try { run(); } finally { restore.forEach((undo) => undo()); }
+  return counts;
+}
+
+function draw(state, job) {
+  const { plant } = state;
+  plant.xRotation = job.rotation.x; plant.yRotation = job.rotation.y; plant.zRotation = job.rotation.z;
+  const frame = viewed(job.fit === 'last' ? fixedFrame(state, job) : frameFor(plant, job), job);
+  const { raster, surface, turtle } = rasterFor(job.width, job.height);
+  const background = hex(job.bg);
+  const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}) };
+  let lines = 0, triangles = 0;
+  const drawLine = surface.drawLine, drawTriangle = surface.drawTriangle;
+  surface.drawLine = function (...args) { lines++; return drawLine.apply(this, args); };
+  surface.drawTriangle = function (...args) { triangles++; return drawTriangle.apply(this, args); };
+  const started = performance.now();
+  let counts;
+  try {
+    raster.clear(background);
+    raster.owner = 1; // marks the plant's pixels
+    E.POSING.drawingForOutput = true;
+    counts = countingDraws(() => plant.drawOn(turtle, options, frame.scale, frame.x, frame.y));
+  } finally {
+    E.POSING.drawingForOutput = false;
+    raster.owner = 0;
+    delete surface.drawLine;
+    delete surface.drawTriangle;
+  }
+  const drawMs = performance.now() - started;
+  const pixels = raster.pixels.slice();
+  let painted = 0; // a sample of pixels the plant covers, to notice an empty drawing
+  for (let i = 0; i < pixels.length; i += 7) if (raster.owners[i]) painted++;
+  return {
+    pixels, width: job.width, height: job.height, drawMs, frame,
+    stats: {
+      day: plant.age, lastDay: plant.lastDay(), maturity: plant.pGeneral.ageAtMaturity,
+      partsCreated: plant.partsCreated, biomass: plant.totalBiomass_pctMPB,
+      lines, triangles, counts, painted, skipped: state.skipped,
+    },
+  };
+}
+
+async function render(job, id) {
+  const state = await plantFor(job);
+  const started = performance.now();
+  growTo(state, job.age);
+  const growMs = performance.now() - started;
+  const out = draw(state, job);
+  post({
+    type: 'frame', id, width: out.width, height: out.height, pixels: out.pixels.buffer,
+    stats: { ...out.stats, growMs, drawMs: out.drawMs },
+    curve: targetCurve(state.plant), parts: state.parts,
+  }, [out.pixels.buffer]);
+}
+
+async function play(job, id) {
+  const state = await plantFor(job);
+  growTo(state, job.from ?? 0);
+  const curve = targetCurve(state.plant);
+  const delay = 1000 / Math.max(1, job.fps || 24);
+  while (current === id) {
+    const started = performance.now();
+    const out = draw(state, job);
+    post({
+      type: 'frame', id, playing: true, width: out.width, height: out.height, pixels: out.pixels.buffer,
+      stats: { ...out.stats, growMs: 0, drawMs: out.drawMs }, curve, parts: state.parts,
+    }, [out.pixels.buffer]);
+    if (state.plant.age >= state.plant.lastDay()) break;
+    growTo(state, state.plant.age + 1);
+    await new Promise((wake) => setTimeout(wake, Math.max(0, delay - (performance.now() - started))));
+  }
+  if (current === id) post({ type: 'done', id });
+}
+
+// ------------------------------------------------------------------ messages
+
+self.onmessage = async ({ data }) => {
+  const { type, id, job } = data;
+  current = id ?? current;
+  let phase = type;
+  try {
+    if (type === 'init') post({ type: 'ready', id, ...(await init()) });
+    else if (type === 'info') post({ type: 'info', id, ...(await plantInfo(job)) });
+    else if (type === 'render') await render(job, id);
+    else if (type === 'play') await play(job, id);
+    else if (type === 'stop') current = -1;
+  } catch (error) {
+    if (type === 'render' || type === 'play') grown = null; // don't keep a half-grown plant
+    phase = type === 'render' || type === 'play' ? (phase === 'render' ? 'grow or draw' : 'play') : phase;
+    post({ ...(error.lab ?? describe(error, phase)), id });
+  }
+};
+
+self.addEventListener('unhandledrejection', (event) => post({ ...describe(event.reason, 'async'), id: current }));

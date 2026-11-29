@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plant Lab</title>
+  <link rel="icon" href="icons/BreederForm_varyColors.png">
+  <link rel="stylesheet" href="vendor/98.css/98.css">
+  <link rel="stylesheet" href="plant-lab.css">
+</head>
+<body>
+  <div class="window lab">
+    <div class="title-bar">
+      <div class="title-bar-text">Plant lab</div>
+      <div class="title-bar-status" id="live" title="Live reload status">connecting…</div>
+    </div>
+
+    <div class="window-body">
+      <div id="serverNote" class="note" hidden>
+        Live reload needs the lab server. Run <code>node tools/plant-lab.mjs</code> and open the address it prints.
+        Without it, saved edits may not be picked up; use <button id="manualReload">Reload engine</button>.
+      </div>
+
+      <div class="toolbar">
+        <label class="grow-1">Plant
+          <select id="plant"><option>loading…</option></select>
+        </label>
+        <label>Draw
+          <select id="draw">
+            <option value="solids">Solids</option>
+            <option value="frames">Wire frames</option>
+            <option value="boxes">Boxes</option>
+          </select>
+        </label>
+        <label title="Draw the same settings with the code from your last git commit, side by side">
+          <input type="checkbox" id="compare"> Compare with last commit
+        </label>
+      </div>
+
+      <div class="toolbar age">
+        <button id="play" title="Grow day by day from day 0 (or from here)">▶ Grow</button>
+        <label class="grow-1">Day
+          <input type="range" id="age" min="0" max="100" value="100">
+        </label>
+        <input type="number" id="ageNumber" min="0" value="100" aria-label="Day">
+        <span id="ageOf" class="muted"></span>
+      </div>
+
+      <div class="stage" id="stage">
+        <figure class="view">
+          <canvas id="canvas" width="640" height="480"></canvas>
+          <figcaption id="mainCaption" hidden>Your code</figcaption>
+        </figure>
+        <figure class="view" id="compareView" hidden>
+          <canvas id="compareCanvas" width="640" height="480"></canvas>
+          <figcaption>Last commit <span id="diffCount" class="muted"></span></figcaption>
+        </figure>
+        <div class="stale" id="stale" hidden>last working drawing</div>
+        <div class="view-tools" role="toolbar" aria-label="View">
+          <button data-view="left" title="Turn left 15° around the stem (←)">◀ Turn</button>
+          <button data-view="right" title="Turn right 15° around the stem (→)">Turn ▶</button>
+          <button data-view="out" title="Zoom out (−)">−</button>
+          <button data-view="in" title="Zoom in (+)">+</button>
+          <button data-view="reset" title="Reset turn, zoom and position (0 or double-click)">Reset</button>
+        </div>
+      </div>
+      <p class="view-hint muted" id="viewHint">Drag to turn · shift- or right-drag to move · scroll or pinch to zoom · double-click resets</p>
+
+      <div id="problems" aria-live="polite"></div>
+
+      <div class="readout">
+        <svg id="chart" viewBox="0 0 600 64" preserveAspectRatio="none" role="img" aria-label="Biomass target and parts by day; click to set the day"></svg>
+        <div class="legend"><span class="key biomass"></span>target weight (% of mature) <span class="key parts"></span>parts created <span class="muted">· click the chart to jump to a day</span></div>
+        <div id="stats" class="stats"></div>
+      </div>
+
+      <menu role="tablist" id="tabs"></menu>
+      <div class="window tab-window" role="tabpanel">
+        <div class="window-body" id="panel"></div>
+      </div>
+    </div>
+
+    <div class="status-bar">
+      <p class="status-bar-field" id="status">Starting…</p>
+      <p class="status-bar-field narrow" id="timing"></p>
+    </div>
+  </div>
+
+  <script type="module" src="plant-lab.js"></script>
+</body>
+</html>
