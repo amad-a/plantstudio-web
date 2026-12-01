@@ -143,6 +143,16 @@ node tools/plant-lab.mjs      # serves the repo at http://127.0.0.1:8124/plant-l
 - **Turn and zoom the picture.** Drag to turn the plant, shift- or right-drag to move it, and
   scroll or pinch to zoom toward the cursor. The arrow keys, + and − also work, and
   double-click or 0 resets the view.
+- **Paint, Spin and PNG.** ▶ Paint replays the picture one shape at a time, in the engine's
+  order or the turtle's walk order, outlining each new shape. Spin turns the plant around its
+  stem, also while it grows. Show limits the picture to lines (stems) or triangles (3D objects).
+  PNG and Copy take the canvas's exact pixels, optionally scaled up by whole pixels.
+- **Save and load knob changes** on the Changes tab. They're kept in your browser until you
+  save them: **Save as a new plant** writes the plant under a name you choose into a `.pla` of
+  your own in `data/` (the same name replaces that plant in the file, a new name adds one, and
+  the bundled libraries are never written this way). You can also write the changed lines
+  straight into the plant's own library file, download the plant as a `.pla`, or load the
+  differences from a `.pla` back into knobs. Any `.pla` in `data/` appears in the plant list.
 - **Compare with last commit** draws the same plant with the code from `git HEAD` beside
   yours, and counts the pixels that differ.
 

@@ -8,7 +8,7 @@
 // usage: node tools/plant-lab.mjs [--port 8124] [--no-open]
 
 import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { watch } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { dirname, extname, join, normalize, relative, resolve, sep } from 'node:path';
@@ -109,6 +109,83 @@ watch(ROOT, (_, name) => {
   if (name && /^plant-lab[\w-]*\.(js|css|html)$/.test(name)) send({ type: 'page', file: name });
 });
 
+// ------------------------------------------------------------------ plant files
+
+// The libraries in data/, the bundled seven first in their usual order, then any others.
+const BUNDLED = ['Wildflowers', 'Garden flowers', 'Garden plants', 'Bushes and shrubs', 'Grassy plants', 'New version 2 plants', 'Strange breeder plants'];
+async function libraries() {
+  const names = (await readdir(join(ROOT, 'data'))).filter((f) => f.endsWith('.pla') && !f.startsWith('.')).map((f) => f.slice(0, -4));
+  return [...BUNDLED.filter((name) => names.includes(name)), ...names.filter((name) => !BUNDLED.includes(name)).sort()];
+}
+
+// Writes parameter lines into one plant in data/<library>.pla. Each line replaces the
+// plant's line with the same [kId], or goes in before the plant's end line if it has
+// none, so the file keeps its layout and git shows only the values that changed.
+// .pla files are windows-1252; latin1 keeps every byte as it was.
+async function savePlant({ library, plant, lines }) {
+  if (!(await libraries()).includes(library)) throw Object.assign(new Error(`No library data/${library}.pla`), { status: 400 });
+  const file = join(ROOT, 'data', `${library}.pla`);
+  const rows = (await readFile(file, 'latin1')).split('\r\n');
+  const start = rows.findIndex((row) => row.startsWith(`[${plant}] start PlantStudio plant`));
+  const end = start < 0 ? -1 : rows.findIndex((row, i) => i > start && /end PlantStudio plant/.test(row)); // as parsePlantFile finds it
+  if (start < 0 || end < 0) throw Object.assign(new Error(`No plant "${plant}" in data/${library}.pla`), { status: 400 });
+  let replaced = 0, added = 0;
+  for (const [id, line] of Object.entries(lines)) {
+    if (!/^k\w+$/.test(id) || /[\r\n]/.test(line) || !line.includes(`[${id}] =`)) throw Object.assign(new Error(`Bad line for ${id}`), { status: 400 });
+    const at = rows.findIndex((row, i) => i > start && i < end && row.includes(`[${id}] =`));
+    if (at >= 0) { rows[at] = line; replaced++; } else { rows.splice(end, 0, line); added++; }
+  }
+  await writeFile(file, rows.join('\r\n'), 'latin1');
+  console.log(`saved ${Object.keys(lines).length} values into ${plant} in data/${library}.pla`);
+  return { file: `data/${library}.pla`, replaced, added };
+}
+
+// Saves a whole plant, under the name given, into data/<file>.pla: replaces the plant of
+// that name if the file has one, adds it at the end if not, and makes the file if it
+// doesn't exist. The bundled libraries are never written this way.
+async function savePlantAs({ file, name, block, whole }) {
+  const bad = (message) => Object.assign(new Error(message), { status: 400 });
+  file = String(file ?? '').trim().replace(/\.pla$/i, '');
+  name = String(name ?? '').trim();
+  if (!/^[\w][\w ().,'&-]{0,79}$/.test(file)) throw bad('Use letters, numbers, spaces, - and _ for the file name.');
+  if (BUNDLED.includes(file)) throw bad(`data/${file}.pla is one of the bundled libraries. Pick another file name (or use "Save into" to change the original).`);
+  if (!name || /[\[\]\r\n]/.test(name) || name.length > 80) throw bad('Plant names can\'t be empty or contain [ ] or line breaks.');
+  if (typeof block !== 'string' || !block.startsWith(`[${name}] start PlantStudio plant`)) throw bad('That plant text doesn\'t look right.');
+  const path = join(ROOT, 'data', `${file}.pla`);
+  const existing = await readFile(path, 'latin1').catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  let text, action;
+  if (existing == null) {
+    text = whole;
+    action = 'created the file';
+  } else {
+    const rows = existing.split('\r\n');
+    const start = rows.findIndex((row) => row.startsWith(`[${name}] start PlantStudio plant`));
+    const blockRows = block.replace(/(\r\n)+$/, '').split('\r\n');
+    if (start >= 0) {
+      const end = rows.findIndex((row, i) => i > start && /end PlantStudio plant/.test(row));
+      if (end < 0) throw bad(`"${name}" in data/${file}.pla has no end line.`);
+      rows.splice(start, end - start + 1, ...blockRows);
+      action = 'replaced the plant';
+    } else {
+      while (rows.length && rows[rows.length - 1] === '') rows.pop();
+      rows.push('', ...blockRows);
+      action = 'added the plant';
+    }
+    text = rows.join('\r\n').replace(/(\r\n)*$/, '\r\n');
+  }
+  await writeFile(path, text, 'latin1');
+  console.log(`${action}: ${name} in data/${file}.pla`);
+  return { file: `data/${file}.pla`, library: file, name, action };
+}
+
+const readJson = (request) => new Promise((done, fail) => {
+  let body = '';
+  request.setEncoding('utf8');
+  request.on('data', (chunk) => { body += chunk; if (body.length > 1 << 20) request.destroy(); });
+  request.on('end', () => { try { done(JSON.parse(body)); } catch (error) { fail(error); } });
+  request.on('error', fail);
+});
+
 // ------------------------------------------------------------------ server
 
 async function serveHead(path, response) {
@@ -144,6 +221,28 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (path.startsWith('/lab/head/')) return await serveHead(path.slice('/lab/head/'.length), response);
+    if (path === '/lab/libraries') {
+      response.writeHead(200, { 'Content-Type': 'application/json', ...NO_STORE });
+      response.end(JSON.stringify(await libraries()));
+      return;
+    }
+    if ((path === '/lab/save' || path === '/lab/save-as') && request.method === 'POST') {
+      // Only from the lab page itself, not from another site the browser has open.
+      const origin = request.headers.origin;
+      if (origin && origin !== `http://127.0.0.1:${PORT}` && origin !== `http://localhost:${PORT}`) return notFound(response);
+      let result;
+      try {
+        const body = await readJson(request);
+        result = path === '/lab/save' ? await savePlant(body) : await savePlantAs(body);
+      } catch (error) {
+        response.writeHead(error.status ?? 500, { 'Content-Type': 'text/plain', ...NO_STORE });
+        response.end(error.message);
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json', ...NO_STORE });
+      response.end(JSON.stringify(result));
+      return;
+    }
 
     const file = resolve(ROOT, `.${path.endsWith('/') ? `${path}plant-lab.html` : path}`);
     if (file !== ROOT && !file.startsWith(ROOT + sep)) return notFound(response);

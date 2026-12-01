@@ -298,3 +298,13 @@ a.open:visited { color: var(--accent); }
 @media (min-width: 1700px) {
   .lab-grid { grid-template-columns: minmax(600px, 1.2fr) minmax(520px, 1fr); }
 }
+
+.save-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.toolbar input.highlight-color { width: 36px; height: 21px; padding: 0 2px; }
+.toolbar .check { display: flex; align-items: center; white-space: nowrap; }
+/* Its own line, always one line tall, so the text changing every frame can't move anything. */
+.paint-readout { margin: -2px 0 6px; min-height: 1.4em; line-height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.save-as { margin-top: 8px; }
+.save-as label { display: flex; align-items: center; gap: 4px; }
+.save-as input.save-name { width: 180px; }
+.save-as input.save-file { width: 160px; }

@@ -244,6 +244,8 @@ export const TOPICS = [
         <li><b>Boxes:</b> each 3D object replaced by its screen bounding rectangle, drawn as two outlined
         triangles (hence the diagonal).</li>
       </ul>
+      <p><b>▶ Paint</b> (under the day slider) replays the drawing one shape at a time, with each new shape
+      outlined in red. Switch its order to <i>Turtle walk order</i> to see what the sort fixes.</p>
       <p>The raster fills triangles in horizontal spans and draws lines with Bresenham's algorithm and a
       round brush, with no anti-aliasing. <b>Line divisions</b> splits each stem into short segments that
       share its curve.</p>`,
@@ -261,7 +263,7 @@ export const TOPICS = [
       { file: 'src/model/surface.js', find: '  disc(width) {', label: 'Raster.disc', note: 'the brush shape' },
     ],
     tries: [
-      { file: 'src/model/surface.js', find: '  finish() {', text: 'In <code>RasterSurface.finish</code>, comment out the <code>quicksort(…)</code> line and draw in Solids. Parts paint in walk order, so leaves behind the stem cover it: that\'s why the sort exists.' },
+      { file: 'src/model/surface.js', find: '  finish() {', text: 'In <code>RasterSurface.finish</code>, comment out the <code>quicksort(…)</code> line and draw in Solids. Parts paint in walk order, so leaves behind the stem cover it: that\'s why the sort exists. Press ▶ Paint to watch it happen.' },
       { file: 'src/model/turtle.js', find: 'export const DRAW_MODES', text: 'In <code>DRAW_MODES.solids</code>, set <code>lineContrastIndex: 0</code> for no outlines, or <code>10</code> for heavy ones.' },
       { file: 'src/model/surface.js', find: '  line(x0, y0, x1, y1, color, width = 1) {', text: 'Make <code>Raster.line</code> ignore <code>width</code> (always 1). Stems become hairlines and the plant looks like a botanical sketch.' },
     ],

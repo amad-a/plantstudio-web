@@ -29,7 +29,7 @@ const SOURCE_FILES = ['src/model/plant.js', 'src/model/parts.js', 'src/model/tur
 const DEFAULTS = {
   library: null, plant: null, age: null,
   draw: 'solids', lineWidth: 1, bg: '#ffffff', rotation: { x: 0, y: 0, z: 0 }, zoom: 1, pan: { x: 0, y: 0 }, fit: 'age', size: '640x480',
-  overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24,
+  overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24, paintOrder: 'engine', paintSeconds: 6, spinSpeed: 45, shapes: 'all', highlight: '#ff0000', highlightOn: true, pngScale: 1, saveFile: 'My plants',
   overrides: {}, tab: 'pipeline', editor: 'vscode', compare: false, timeout: 10,
 };
 const STORE = 'plantLab.v1';
@@ -112,7 +112,7 @@ class Engine {
     if (!this.worker) return Promise.reject(new EngineError({ type: 'error', phase: 'stopped', message: 'The engine isn\'t running', quiet: true }));
     this.endPlay();
     const id = this.nextId++;
-    if (type === 'play') this.playId = id;
+    if (type === 'play' || type === 'paint') this.playId = id;
     return new Promise((resolve, reject) => {
       const entry = { resolve, reject, onFrame, timer: 0 };
       entry.arm = () => {
@@ -286,7 +286,7 @@ function buildJob() {
     library: S.library, plant: S.plant, overrides: { ...overrides() },
     age: Math.min(S.age ?? maturity(), lastDay()),
     overgrowth: { ...S.overgrowth }, draw: S.draw, lineWidth: S.lineWidth,
-    rotation: { ...S.rotation }, width, height, fit: S.fit, zoom: S.zoom, pan: { ...S.pan }, bg: S.bg,
+    rotation: { ...S.rotation }, width, height, fit: S.fit, zoom: S.zoom, pan: { ...S.pan }, bg: S.bg, shapes: S.shapes,
   };
 }
 const jobKey = (job) => JSON.stringify(job);
@@ -449,19 +449,22 @@ $('ageNumber').addEventListener('change', (event) => setAge(Number(event.target.
 async function play() {
   if (playing) {
     main.endPlay();
+    if (playing !== 'grow') setTimeout(play); // switch from painting to growing
     return;
   }
   if (!main.alive || !baseValues) return;
-  playing = true;
+  playing = 'grow';
   $('play').textContent = '■ Stop';
   const job = buildJob();
   job.from = job.age >= lastDay() ? 0 : job.age;
   job.fps = S.fps;
+  if (spinning) job.spin = S.spinSpeed;
   try {
     await main.call('play', job, {
       onFrame: (message) => {
         showFrame($('canvas'), message);
         S.age = message.stats.day;
+        if (message.rotationX != null) S.rotation.x = message.rotationX;
         syncAge();
         afterFrame(message);
       },
@@ -478,6 +481,56 @@ async function play() {
   }
 }
 $('play').addEventListener('click', play);
+
+// Paints the current day's picture shape by shape (see paintShapes in the worker).
+async function paint() {
+  if (playing) {
+    main.endPlay();
+    if (playing !== 'paint') setTimeout(paint);
+    return;
+  }
+  if (!main.alive || !baseValues) return;
+  playing = 'paint';
+  $('paint').textContent = '■ Stop';
+  const job = buildJob();
+  job.order = S.paintOrder;
+  job.seconds = S.paintSeconds;
+  job.highlight = S.highlightOn ? S.highlight : null;
+  const readout = $('paintReadout');
+  let finished = false;
+  try {
+    const message = await main.call('paint', job, {
+      onFrame: (frame) => {
+        showFrame($('canvas'), frame);
+        const p = frame.paint;
+        const order = p.order === 'walk' ? 'walk order' : p.sorted ? 'back to front' : 'walk order (this mode doesn\'t sort)';
+        const last = p.last ? ` · last: ${p.last.kind}${p.last.object ? ` of ${p.last.object}` : ''}, z ${fmt.format(p.last.z)}` : '';
+        readout.textContent = `${p.done.toLocaleString()} of ${p.total.toLocaleString()} shapes, ${order}${last}`;
+        setStatus(`Painting… ${p.total - p.lines} triangles, ${p.lines} lines`);
+      },
+    });
+    finished = message.type === 'done';
+    problems.delete('runtime');
+  } catch (error) {
+    engineFailed(error, 'main');
+  } finally {
+    playing = false;
+    $('paint').textContent = '▶ Paint';
+    if (!finished) readout.textContent = '';
+    renderProblems();
+    requestRender(); // back to the normal picture and stats
+  }
+}
+$('paint').addEventListener('click', paint);
+$('shapes').value = S.shapes;
+$('shapes').addEventListener('change', (event) => { S.shapes = event.target.value; save(); requestRender(); });
+$('highlightOn').checked = S.highlightOn;
+$('highlight').value = S.highlight;
+$('highlight').disabled = !S.highlightOn;
+$('highlightOn').addEventListener('change', (event) => { S.highlightOn = event.target.checked; $('highlight').disabled = !S.highlightOn; save(); });
+$('highlight').addEventListener('input', (event) => { S.highlight = event.target.value; save(); });
+$('paintOrder').value = S.paintOrder;
+$('paintOrder').addEventListener('change', (event) => { S.paintOrder = event.target.value; save(); });
 
 // ------------------------------------------------------------------ turning, zooming, moving
 
@@ -510,6 +563,85 @@ function zoomBy(factor, px, py) {
   viewChanged();
 }
 
+// Spinning: turns the plant around its stem continuously, one render at a time. While
+// ▶ Grow runs, the worker turns it instead (job.spin), so it spins as it grows.
+let spinning = false;
+const wrapFloat = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
+
+async function spin() {
+  if (spinning) { stopSpin(); return; }
+  spinning = true;
+  const button = document.querySelector('[data-view="spin"]');
+  button.textContent = '■ Spin';
+  button.setAttribute('aria-pressed', 'true');
+  let last = performance.now();
+  while (spinning) {
+    await new Promise(requestAnimationFrame);
+    const now = performance.now();
+    const seconds = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (playing || !main.alive || !baseValues) continue; // ▶ Grow spins it, ▶ Paint holds still
+    S.rotation.x = wrapFloat(S.rotation.x + S.spinSpeed * seconds);
+    try {
+      const message = await main.call('render', buildJob());
+      if (!spinning || playing) continue;
+      if (message.type === 'frame') {
+        showFrame($('canvas'), message);
+        afterFrame(message);
+      }
+    } catch (error) {
+      if (playing) continue; // the render was cut short by ▶ Grow or ▶ Paint
+      engineFailed(error, 'main');
+      stopSpin();
+    }
+  }
+}
+
+function stopSpin() {
+  if (!spinning) return;
+  spinning = false;
+  const button = document.querySelector('[data-view="spin"]');
+  button.textContent = 'Spin';
+  button.setAttribute('aria-pressed', 'false');
+  S.rotation.x = Math.round(S.rotation.x);
+  viewChanged();
+}
+
+// The canvas's own pixels, not what the screen shows: the page scales the canvas to fit
+// its column, so a screenshot is resampled. Scaling up here is by whole pixels only.
+function exactPng() {
+  const source = $('canvas'), k = Math.max(1, Math.round(S.pngScale) || 1);
+  let canvas = source;
+  if (k > 1) {
+    canvas = document.createElement('canvas');
+    canvas.width = source.width * k;
+    canvas.height = source.height * k;
+    const context = canvas.getContext('2d');
+    context.imageSmoothingEnabled = false;
+    context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  }
+  return new Promise((done) => canvas.toBlob(done, 'image/png'));
+}
+
+async function savePng() {
+  const blob = await exactPng();
+  const day = lastStats?.day ?? S.age ?? 0;
+  const name = `${S.plant}-day${day}-${S.draw}${S.shapes === 'all' ? '' : `-${S.shapes}`}${S.pngScale > 1 ? `@${S.pngScale}x` : ''}.png`.replace(/[^\w.@-]+/g, '-');
+  const link = h('a', { href: URL.createObjectURL(blob), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  setStatus(`Saved ${name}`);
+}
+
+async function copyPng() {
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': exactPng() })]);
+    setStatus('Copied the picture');
+  } catch (error) {
+    setStatus(`Couldn't copy: ${error.message}`);
+  }
+}
+
 function resetView() {
   S.rotation = { x: 0, y: 0, z: 0 };
   S.zoom = 1;
@@ -528,6 +660,7 @@ for (const canvas of [$('canvas'), $('compareCanvas')]) {
   canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas.addEventListener('pointerdown', (event) => {
     if (playing) main.endPlay();
+    stopSpin();
     const pan = event.shiftKey || event.altKey || event.button === 2 || event.button === 1;
     drag = { x: event.clientX, y: event.clientY, pan };
     canvas.setPointerCapture(event.pointerId);
@@ -571,12 +704,15 @@ document.querySelector('.view-tools').addEventListener('click', (event) => {
   else if (action === 'in') zoomBy(1.25);
   else if (action === 'out') zoomBy(0.8);
   else if (action === 'reset') resetView();
+  else if (action === 'spin') spin();
+  else if (action === 'png') savePng();
+  else if (action === 'copy') copyPng();
 });
 
 document.addEventListener('keydown', (event) => {
   if (event.target.closest('input, select, textarea, [contenteditable]') || event.metaKey || event.ctrlKey) return;
   const keys = { ArrowLeft: () => turn(-15), ArrowRight: () => turn(15), ArrowUp: () => turn(0, -15), ArrowDown: () => turn(0, 15),
-    '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(0.8), 0: resetView };
+    '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(0.8), 0: resetView, s: spin };
   if (keys[event.key]) {
     event.preventDefault();
     keys[event.key]();
@@ -673,6 +809,7 @@ function editorHref(file, line = 1, column = 1) {
   const path = `${root}/${file}`;
   switch (S.editor) {
     case 'vscode': return `vscode://file${encodeURI(path)}:${line}:${column}`;
+    case 'vscodium': return `vscodium://file${encodeURI(path)}:${line}:${column}`;
     case 'cursor': return `cursor://file${encodeURI(path)}:${line}:${column}`;
     case 'zed': return `zed://file${encodeURI(path)}:${line}:${column}`;
     case 'idea': return `idea://open?file=${encodeURIComponent(path)}&line=${line}`;
@@ -897,6 +1034,21 @@ const LAB_KNOBS = {
     name: 'Grow animation speed', small: 'days per second', type: 'number', low: 1, high: 60, integer: true, render: false,
     get: () => S.fps, set: (v) => { S.fps = Math.max(1, v); },
   },
+  paintSeconds: {
+    name: 'Paint animation length', small: 'seconds for ▶ Paint (lab only)', type: 'number', low: 1, high: 60, integer: true, render: false,
+    get: () => S.paintSeconds, set: (v) => { S.paintSeconds = Math.max(1, v); },
+    ref: { file: 'src/model/surface.js', find: '  finish() {', label: 'RasterSurface.finish, which decides the order' },
+  },
+  spinSpeed: {
+    name: 'Spin speed', small: 'degrees per second for Spin (or s); negative turns the other way', type: 'number', low: -360, high: 360, integer: true, render: false,
+    get: () => S.spinSpeed, set: (v) => { S.spinSpeed = v; },
+    ref: { file: 'src/model/plant.js', find: '  draw(turtle) {', label: 'Plant.draw, which applies the rotation' },
+  },
+  pngScale: {
+    name: 'PNG and Copy scale', small: 'whole pixels per drawn pixel', type: 'select', render: false,
+    options: [['1', '1× (exact size)'], ['2', '2×'], ['3', '3×'], ['4', '4×'], ['6', '6×'], ['8', '8×']],
+    get: () => String(S.pngScale), set: (v) => { S.pngScale = Number(v); },
+  },
   rotX: rotationKnob('x', 'Turn around the stem (X)'),
   rotY: rotationKnob('y', 'Tilt toward you (Y)'),
   rotZ: rotationKnob('z', 'Lean sideways (Z)'),
@@ -937,8 +1089,8 @@ function rotationKnob(axis, name) {
 const TOPIC_LAB_KNOBS = {
   age: ['overgrowthDays', 'overgrowthRate', 'overgrowthMode', 'fps'],
   growth: ['overgrowthRate', 'overgrowthMode'],
-  angles: ['rotX', 'rotY', 'rotZ'],
-  draw: ['lineWidth', 'bg', 'zoom', 'fit', 'size', 'rotX', 'rotY', 'rotZ'],
+  angles: ['rotX', 'rotY', 'rotZ', 'spinSpeed'],
+  draw: ['paintSeconds', 'spinSpeed', 'pngScale', 'lineWidth', 'bg', 'zoom', 'fit', 'size', 'rotX', 'rotY', 'rotZ'],
 };
 
 function labKnob(key) {
@@ -1045,6 +1197,7 @@ function changesPanel() {
     }))));
     box.append(h('p', {}, h('button', { onclick: () => { S.overrides[plantKey()] = {}; save(); requestRender(); renderPanel(); updateChangedMarks(); syncAge(); } }, 'Reset all for this plant')));
   }
+  box.append(saveControls(mine.length));
   const others = Object.entries(S.overrides).filter(([key, o]) => key !== plantKey() && Object.keys(o).length);
   if (others.length) box.append(h('p', { class: 'muted' }, `Other plants with changes: ${others.map(([key, o]) => `${key.split('/').pop()} (${Object.keys(o).length})`).join(', ')}.`));
   out.push(box);
@@ -1074,7 +1227,7 @@ function changesPanel() {
   settings.append(
     h('div', { class: 'knob' }, h('div', { class: 'name' }, 'Open code in'), h('div', { class: 'control' },
       h('select', { onchange: (e) => { S.editor = e.target.value; save(); } },
-        ...[['vscode', 'VS Code'], ['cursor', 'Cursor'], ['zed', 'Zed'], ['idea', 'IntelliJ / WebStorm'], ['copy', 'Nothing: copy file:line']]
+        ...[['vscode', 'VS Code'], ['vscodium', 'VSCodium'], ['cursor', 'Cursor'], ['zed', 'Zed'], ['idea', 'IntelliJ / WebStorm'], ['copy', 'Nothing: copy file:line']]
           .map(([value, label]) => h('option', { value, selected: value === S.editor }, label)))), h('div')),
     h('div', { class: 'knob' }, h('div', { class: 'name', title: 'How long the engine may take before the lab stops it' }, 'Stop the engine after'), h('div', { class: 'control' },
       h('select', { onchange: (e) => { S.timeout = Number(e.target.value); save(); } },
@@ -1084,6 +1237,133 @@ function changesPanel() {
   );
   out.push(settings);
   return out;
+}
+
+// ------------------------------------------------------------------ saving and loading
+
+// The knob changes live in this browser (localStorage) until you save them somewhere.
+// The last message stays put while the panel redraws (it does after a save reloads the engine).
+let saveMessage = { text: '', bad: false };
+function say(text, bad = false) {
+  saveMessage = { text, bad };
+  const note = $('saveNote');
+  if (note) { note.textContent = text; note.className = bad ? 'removed' : 'muted'; }
+}
+
+function saveControls(changed) {
+  const note = h('p', { class: saveMessage.bad ? 'removed' : 'muted', id: 'saveNote' }, saveMessage.text);
+  const file = h('input', { type: 'file', accept: '.pla', hidden: true, onchange: (e) => { loadPla(e.target.files[0], say); e.target.value = ''; } });
+  return h('div', {},
+    h('p', { class: 'muted' }, 'Knob changes are kept in this browser until you reset them. To keep them anywhere else:'),
+    h('div', { class: 'field-row save-row' },
+      h('button', { disabled: !changed || !root, title: root ? `Write the changed values into data/${S.library}.pla; git shows exactly what changed` : 'Needs the lab server', onclick: () => saveIntoData(say) }, `Save into data/${S.library}.pla`),
+      h('button', { disabled: !changed, title: 'This plant with your changes, as a .pla you can open in PlantStudio', onclick: () => downloadPla(say) }, 'Download .pla'),
+      h('button', { title: 'Turn the differences between a .pla and this plant into knob changes', onclick: () => file.click() }, 'Load from .pla…'),
+      file),
+    saveAsControls(),
+    note);
+}
+
+// "Save as": the plant with your changes, under a name you choose, in a .pla of your own
+// in data/. The same name replaces that plant in the file; a new name adds one.
+const BUNDLED = ['Wildflowers', 'Garden flowers', 'Garden plants', 'Bushes and shrubs', 'Grassy plants', 'New version 2 plants', 'Strange breeder plants'];
+function saveAsControls() {
+  const own = groups.filter((g) => !BUNDLED.includes(g.library));
+  const name = h('input', { type: 'text', value: S.plant ?? '', 'aria-label': 'Plant name', class: 'save-name' });
+  const fileName = h('input', { type: 'text', value: S.saveFile, list: 'ownLibraries', 'aria-label': 'File name', class: 'save-file' });
+  const hint = h('span', { class: 'muted' });
+  const explain = () => {
+    const library = own.find((g) => g.library === fileName.value.trim().replace(/\.pla$/i, ''));
+    const n = name.value.trim();
+    hint.textContent = BUNDLED.includes(fileName.value.trim()) ? 'That\'s a bundled library; pick another name.'
+      : !library ? 'New file.'
+      : library.plants.includes(n) ? `Replaces "${n}" in this file.` : `Adds "${n}" to this file (${library.plants.length} plant${library.plants.length === 1 ? '' : 's'} so far).`;
+  };
+  name.addEventListener('input', explain);
+  fileName.addEventListener('input', explain);
+  explain();
+  return h('fieldset', { class: 'save-as' }, h('legend', {}, 'Save as a new plant'),
+    h('div', { class: 'field-row save-row' },
+      h('label', {}, 'Name ', name),
+      h('label', {}, 'in data/', fileName, '.pla'),
+      h('datalist', { id: 'ownLibraries' }, ...own.map((g) => h('option', { value: g.library }))),
+      h('button', { disabled: !root, title: root ? 'Write this plant, with your changes, into that file' : 'Needs the lab server', onclick: () => saveAs(name.value, fileName.value) }, 'Save')),
+    hint);
+}
+
+async function saveAs(name, fileName) {
+  name = name.trim();
+  fileName = fileName.trim().replace(/\.pla$/i, '');
+  if (!name || !fileName) { say('Give the plant and the file a name.', true); return; }
+  try {
+    const out = await main.call('export', { library: S.library, plant: S.plant, overrides: { ...overrides() }, name });
+    const response = await fetch('/lab/save-as', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: fileName, name, block: out.block, whole: out.file }) });
+    if (!response.ok) throw new Error(await response.text());
+    const result = await response.json();
+    S.saveFile = result.library;
+    // Show the saved plant: the file watcher reloads the engine, which lists the new file.
+    S.library = result.library;
+    S.plant = result.name;
+    save();
+    say(`Saved "${result.name}" into ${result.file} (${result.action}).${out.skipped.length ? ` Changes to 3D objects weren't included.` : ''} Your changes to the original are still here if you switch back.`);
+  } catch (error) {
+    say(`Couldn't save: ${error.message}`, true);
+  }
+}
+
+async function saveIntoData(say) {
+  const changes = { ...overrides() };
+  try {
+    const out = await main.call('export', { library: S.library, plant: S.plant, overrides: changes });
+    if (!Object.keys(out.lines).length) { say('Nothing to save: 3D object changes can\'t be written from the lab.', true); return; }
+    if (!confirm(`Write ${Object.keys(out.lines).length} changed value(s) into ${S.plant} in data/${S.library}.pla?\n\nUndo with: git checkout -- "data/${S.library}.pla"`)) return;
+    const response = await fetch('/lab/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ library: S.library, plant: S.plant, lines: out.lines }) });
+    if (!response.ok) throw new Error(await response.text());
+    const result = await response.json();
+    // The file now holds these values, so they're no longer changes. The server's file
+    // watcher reloads the engine, which reads the new values as the plant's own.
+    for (const id of Object.keys(out.lines)) delete overrides()[id];
+    save();
+    updateChangedMarks();
+    renderPanel();
+    say(`Saved into ${result.file}: ${result.replaced} line(s) changed${result.added ? `, ${result.added} added` : ''}. See it with git diff data.`);
+  } catch (error) {
+    say(`Couldn't save: ${error.message}`, true);
+  }
+}
+
+async function downloadPla(say) {
+  try {
+    const out = await main.call('export', { library: S.library, plant: S.plant, overrides: { ...overrides() } });
+    const bytes = Uint8Array.from(out.file, (c) => c.charCodeAt(0) & 0xff); // windows-1252, as PlantStudio reads it
+    const link = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })), download: `${S.plant}.pla` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    say(`Downloaded ${S.plant}.pla${out.skipped.length ? ` (without ${out.skipped.length} change(s) to 3D objects)` : ''}.`);
+  } catch (error) {
+    say(`Couldn't make the file: ${error.message}`, true);
+  }
+}
+
+async function loadPla(blob, say) {
+  if (!blob) return;
+  try {
+    const text = new TextDecoder('windows-1252').decode(await blob.arrayBuffer());
+    const out = await main.call('diff', { library: S.library, plant: S.plant, text });
+    const n = Object.keys(out.overrides).length;
+    if (Object.keys(overrides()).length && !confirm(`Replace your ${Object.keys(overrides()).length} change(s) to ${S.plant} with the ${n} from ${blob.name}?`)) return;
+    S.overrides[plantKey()] = out.overrides;
+    save();
+    requestRender();
+    updateChangedMarks();
+    syncAge();
+    renderPanel();
+    const from = out.sameName ? out.name : `"${out.name}" (the file has no plant called ${S.plant}, so its ${out.count > 1 ? 'first' : 'only'} plant)`;
+    const objects = out.objects.length ? ` Its 3D objects differ too (${out.objects.join(', ')}), which the lab can't change; save the file into data/ to see it whole.` : '';
+    say(`Loaded ${from} from ${blob.name}: ${n} value(s) differ from this plant.${objects}`);
+  } catch (error) {
+    say(`Couldn't load ${blob.name}: ${error.message}`, true);
+  }
 }
 
 // ------------------------------------------------------------------ problems
@@ -1156,7 +1436,7 @@ function problemCard(key, p) {
   }
   const titles = {
     import: 'Couldn\'t load the engine', worker: 'The engine worker failed', init: 'Couldn\'t start the engine',
-    info: 'Couldn\'t read the plant', 'grow or draw': 'Error while growing or drawing', play: 'Error while growing',
+    info: 'Couldn\'t read the plant', 'grow or draw': 'Error while growing or drawing', play: 'Error while growing', paint: 'Error while painting',
     async: 'Error in the engine', page: 'Error in the lab page',
   };
   const prefix = key === 'compare' ? 'Last-commit engine: ' : '';

@@ -34,9 +34,16 @@
             <option value="boxes">Boxes</option>
           </select>
         </label>
-        <label title="Draw the same settings with the code from your last git commit, side by side">
-          <input type="checkbox" id="compare"> Compare with last commit
+        <label title="Paint every shape, only the lines (stems), or only the triangles (leaves, petals, fruit, boxes). Filters RasterSurface.paint: item.isLine">Show
+          <select id="shapes">
+            <option value="all">All shapes</option>
+            <option value="lines">Lines only (stems)</option>
+            <option value="triangles">Triangles only (3D objects)</option>
+          </select>
         </label>
+        <span class="check" title="Draw the same settings with the code from your last git commit, side by side">
+          <input type="checkbox" id="compare"><label for="compare">Compare with last commit</label>
+        </span>
       </div>
 
       <div class="toolbar age">
@@ -47,6 +54,19 @@
         <input type="number" id="ageNumber" min="0" value="100" aria-label="Day">
         <span id="ageOf" class="muted"></span>
       </div>
+
+      <div class="toolbar paint">
+        <button id="paint" title="Paint this day's picture one shape at a time, outlining each new shape in red">▶ Paint</button>
+        <label title="Engine order is what RasterSurface really paints: sorted back to front in Solids, walk order in Wire frames and Boxes">Order
+          <select id="paintOrder">
+            <option value="engine">As the engine paints</option>
+            <option value="walk">Turtle walk order</option>
+          </select>
+        </label>
+        <span class="check" title="Outline the shapes just painted, in this colour"><input type="checkbox" id="highlightOn"><label for="highlightOn">Highlight</label></span>
+        <input type="color" id="highlight" value="#ff0000" aria-label="Highlight colour" class="highlight-color">
+      </div>
+      <p id="paintReadout" class="paint-readout muted"></p>
 
       <div class="stage" id="stage">
         <figure class="view">
@@ -63,10 +83,13 @@
           <button data-view="right" title="Turn right 15° around the stem (→)">Turn ▶</button>
           <button data-view="out" title="Zoom out (−)">−</button>
           <button data-view="in" title="Zoom in (+)">+</button>
+          <button data-view="spin" aria-pressed="false" title="Keep turning around the stem (s). Speed: Angles tab">Spin</button>
+          <button data-view="png" title="Save the picture's exact pixels as a PNG (scale: Drawing tab)">PNG</button>
+          <button data-view="copy" title="Copy the picture's exact pixels to the clipboard">Copy</button>
           <button data-view="reset" title="Reset turn, zoom and position (0 or double-click)">Reset</button>
         </div>
       </div>
-      <p class="view-hint muted" id="viewHint">Drag to turn · shift- or right-drag to move · scroll or pinch to zoom · double-click resets</p>
+      <p class="view-hint muted" id="viewHint">Drag to turn · shift- or right-drag to move · scroll or pinch to zoom · s spins · double-click resets</p>
 
       <div id="problems" aria-live="polite"></div>
 

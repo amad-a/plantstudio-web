@@ -6,9 +6,9 @@
 // last commit, served by tools/plant-lab.mjs), so the same worker can draw both.
 
 const BASE = new URL(self.location.href).searchParams.get('base') || './';
-const LIBRARIES = ['Wildflowers', 'Garden flowers', 'Garden plants', 'Bushes and shrubs', 'Grassy plants', 'New version 2 plants', 'Strange breeder plants'];
+let LIBRARIES = ['Wildflowers', 'Garden flowers', 'Garden plants', 'Bushes and shrubs', 'Grassy plants', 'New version 2 plants', 'Strange breeder plants'];
 const NEEDS = {
-  'src/model/plant.js': ['parsePlantFile'],
+  'src/model/plant.js': ['parsePlantFile', 'plantToText', 'plantsToFile'],
   'src/model/params.js': ['PARAMS'],
   'src/model/turtle.js': ['Turtle', 'DRAW_MODES'],
   'src/model/surface.js': ['Raster', 'RasterSurface'],
@@ -55,6 +55,11 @@ async function init() {
   }
   FIELDS = E.PARAMS.filter((param) => param.type !== 'header');
   BY_ID = new Map(FIELDS.map((param) => [param.id, param]));
+  // The lab server lists every .pla in data/; without it, the bundled seven.
+  try {
+    const response = await fetch(new URL('/lab/libraries', self.location.href), { cache: 'no-store' });
+    if (response.ok) LIBRARIES = await response.json();
+  } catch { /* no server */ }
   const groups = [];
   for (const name of LIBRARIES) {
     const plants = await library(name);
@@ -98,6 +103,42 @@ async function plantInfo(job) {
     try { values[param.id] = plainValue(param, plant.get(param)); } catch { /* path gone */ }
   }
   return { values, maturity: plant.pGeneral.ageAtMaturity };
+}
+
+// ------------------------------------------------------------------ saving and loading
+
+// The plant with the knob changes in, as a whole .pla file and as the one line each
+// changed parameter has in it (what the server writes into data/).
+async function exportPlant(job) {
+  const plant = (await findPlant(job)).copy();
+  const skipped = applyOverrides(plant, job.overrides);
+  if (job.name) plant.name = job.name; // "save as" under another name
+  const text = E.plantToText(plant);
+  const lines = {};
+  for (const id of Object.keys(job.overrides ?? {})) {
+    if (skipped.includes(id)) continue;
+    const line = text.split('\r\n').find((row) => row.includes(`[${id}] =`) && !row.startsWith(' '));
+    if (line) lines[id] = line;
+  }
+  return { file: E.plantsToFile([plant], { x: 0, y: 0 }, 1), block: text, lines, skipped };
+}
+
+// Reads a .pla and returns how its plant differs from this one, as knob changes. Picks
+// the plant with the same name, or the file's first.
+async function diffPlant(job) {
+  const plants = E.parsePlantFile(job.text).plants;
+  if (!plants.length) throw new Error('No plants in that file');
+  const theirs = plants.find((plant) => plant.name === job.plant) ?? plants[0];
+  const ours = await findPlant(job);
+  const overrides = {}, objects = [];
+  for (const param of FIELDS) {
+    let a, b;
+    try { a = plainValue(param, ours.get(param)); b = plainValue(param, theirs.get(param)); } catch { continue; }
+    if (JSON.stringify(a) === JSON.stringify(b)) continue;
+    if (param.type === 'tdo') objects.push(param.name);
+    else overrides[param.id] = b;
+  }
+  return { name: theirs.name, sameName: theirs.name === job.plant, count: plants.length, overrides, objects };
 }
 
 // ------------------------------------------------------------------ growing
@@ -230,6 +271,13 @@ function draw(state, job) {
   let lines = 0, triangles = 0;
   const drawLine = surface.drawLine, drawTriangle = surface.drawTriangle;
   surface.drawLine = function (...args) { lines++; return drawLine.apply(this, args); };
+  // "Show" in the toolbar: skip lines or triangles at paint time, after sorting, so the
+  // ones that are painted land exactly where they would in the whole picture.
+  const keep = keeps(job.shapes);
+  if (keep) {
+    const paint = surface.paint;
+    surface.paint = function (item) { if (keep(item)) paint.call(this, item); };
+  }
   surface.drawTriangle = function (...args) { triangles++; return drawTriangle.apply(this, args); };
   const started = performance.now();
   let counts;
@@ -243,6 +291,7 @@ function draw(state, job) {
     raster.owner = 0;
     delete surface.drawLine;
     delete surface.drawTriangle;
+    delete surface.paint;
   }
   const drawMs = performance.now() - started;
   const pixels = raster.pixels.slice();
@@ -282,9 +331,96 @@ async function play(job, id) {
     post({
       type: 'frame', id, playing: true, width: out.width, height: out.height, pixels: out.pixels.buffer,
       stats: { ...out.stats, growMs: 0, drawMs: out.drawMs }, curve, parts: state.parts,
+      rotationX: job.spin ? job.rotation.x : null,
     }, [out.pixels.buffer]);
+    // Spinning while growing: turn by the spin speed for each day's frame.
+    if (job.spin) job.rotation.x = ((((job.rotation.x + job.spin / Math.max(1, job.fps || 24)) + 180) % 360) + 360) % 360 - 180;
     if (state.plant.age >= state.plant.lastDay()) break;
     growTo(state, state.plant.age + 1);
+    await new Promise((wake) => setTimeout(wake, Math.max(0, delay - (performance.now() - started))));
+  }
+  if (current === id) post({ type: 'done', id });
+}
+
+// ------------------------------------------------------------------ painting, shape by shape
+
+// Lists what the engine would paint, in its order, without painting it: surface.paint is
+// swapped for a recorder, and the plant draws through your own Turtle and finish(), so an
+// edit to the sort or the draw modes shows up here too. The walk order is the same shapes
+// in the order the turtle made them.
+function recordShapes(plant, options, frame, surface, turtle) {
+  const engine = [];
+  let walk = null;
+  surface.paint = (item) => engine.push(item);
+  const finish = surface.finish;
+  surface.finish = function () {
+    walk = this.recording ? this.primitives.slice() : engine.slice();
+    return finish.call(this);
+  };
+  try {
+    plant.drawOn(turtle, options, frame.scale, frame.x, frame.y);
+  } finally {
+    delete surface.paint;
+    delete surface.finish;
+  }
+  return { engine, walk: walk ?? engine.slice(), sorted: !!surface.options?.sortPolygons };
+}
+
+// Which shapes get painted: stems are lines, 3D objects (leaves, petals, boxes) triangles.
+const keeps = (shapes) => (shapes === 'lines' ? (item) => item.isLine : shapes === 'triangles' ? (item) => !item.isLine : null);
+
+async function paintShapes(job, id) {
+  const state = await plantFor(job);
+  growTo(state, job.age);
+  const { plant } = state;
+  plant.xRotation = job.rotation.x; plant.yRotation = job.rotation.y; plant.zRotation = job.rotation.z;
+  const frame = viewed(job.fit === 'last' ? fixedFrame(state, job) : frameFor(plant, job), job);
+  const { raster, surface, turtle } = rasterFor(job.width, job.height);
+  const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}) };
+  let shapes;
+  E.POSING.drawingForOutput = true;
+  try { shapes = recordShapes(plant, options, frame, surface, turtle); } finally { E.POSING.drawingForOutput = false; }
+  const keep = keeps(job.shapes);
+  const ordered = job.order === 'walk' ? shapes.walk : shapes.engine;
+  const list = keep ? ordered.filter(keep) : ordered;
+  const highlight = job.highlight ? hex(job.highlight) : null;
+  surface.options = options; // paint() reads these; recording left them set, but be sure
+
+  const frames = Math.max(1, Math.round((job.seconds || 4) * 60));
+  const step = Math.max(1, Math.ceil(list.length / frames));
+  const delay = 1000 / 60;
+  raster.clear(hex(job.bg));
+  let i = 0;
+  while (current === id) {
+    const started = performance.now();
+    const batch = list.slice(i, i + step);
+    for (const item of batch) surface.paint(item);
+    i += batch.length;
+    const pixels = raster.pixels.slice();
+    // Outline the shapes just painted in the highlight colour, on the copy only.
+    if (highlight != null && i < list.length) {
+      const saved = raster.pixels;
+      raster.pixels = pixels;
+      for (const item of batch) {
+        const p = item.points.map(([x, y]) => [Math.round(x), Math.round(y)]);
+        for (let k = 0; k < p.length; k++) {
+          const a = p[k], b = p[(k + 1) % p.length];
+          if (p.length === 2 && k === 1) break;
+          raster.line(a[0], a[1], b[0], b[1], highlight, 2);
+        }
+      }
+      raster.pixels = saved;
+    }
+    const last = batch[batch.length - 1];
+    post({
+      type: 'frame', id, playing: true, width: job.width, height: job.height, pixels: pixels.buffer,
+      paint: {
+        done: i, total: list.length, order: job.order, sorted: shapes.sorted,
+        lines: list.filter((item) => item.isLine).length,
+        last: last ? { kind: last.isLine ? 'line' : 'triangle', z: last.zForSorting, object: last.tdo?.name ?? '' } : null,
+      },
+    }, [pixels.buffer]);
+    if (i >= list.length) break;
     await new Promise((wake) => setTimeout(wake, Math.max(0, delay - (performance.now() - started))));
   }
   if (current === id) post({ type: 'done', id });
@@ -301,10 +437,13 @@ self.onmessage = async ({ data }) => {
     else if (type === 'info') post({ type: 'info', id, ...(await plantInfo(job)) });
     else if (type === 'render') await render(job, id);
     else if (type === 'play') await play(job, id);
+    else if (type === 'paint') await paintShapes(job, id);
+    else if (type === 'export') post({ type: 'export', id, ...(await exportPlant(job)) });
+    else if (type === 'diff') post({ type: 'diff', id, ...(await diffPlant(job)) });
     else if (type === 'stop') current = -1;
   } catch (error) {
-    if (type === 'render' || type === 'play') grown = null; // don't keep a half-grown plant
-    phase = type === 'render' || type === 'play' ? (phase === 'render' ? 'grow or draw' : 'play') : phase;
+    if (type === 'render' || type === 'play' || type === 'paint') grown = null; // don't keep a half-grown plant
+    phase = type === 'render' ? 'grow or draw' : type === 'play' ? 'play' : type === 'paint' ? 'paint' : phase;
     post({ ...(error.lab ?? describe(error, phase)), id });
   }
 };
