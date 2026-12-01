@@ -147,6 +147,12 @@ node tools/plant-lab.mjs      # serves the repo at http://127.0.0.1:8124/plant-l
   order or the turtle's walk order, outlining each new shape. Spin turns the plant around its
   stem, also while it grows. Show limits the picture to lines (stems) or triangles (3D objects).
   PNG and Copy take the canvas's exact pixels, optionally scaled up by whole pixels.
+  **● Rec** records the next Grow, Spin or Paint as a video: the page sends each frame to the
+  lab server, which pipes it into ffmpeg with the same formats as `tools/render-video.mjs`
+  (ProRes 4444, lossless or shareable H.264, or PNG frames), into `videos/`.
+- **Parts drawn** hides parts of the plant by their .pla names (petioles, bracts, sepals,
+  anthers, fruit…) without moving the rest, and **Smooth lines** swaps Bresenham's hard-pixel
+  lines for antialiased ones.
 - **Save and load knob changes** on the Changes tab. They're kept in your browser until you
   save them: **Save as a new plant** writes the plant under a name you choose into a `.pla` of
   your own in `data/` (the same name replaces that plant in the file, a new name adds one, and

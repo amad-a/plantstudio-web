@@ -53,6 +53,7 @@ async function init() {
     }
     Object.assign(E, module);
   }
+  installPartKinds();
   FIELDS = E.PARAMS.filter((param) => param.type !== 'header');
   BY_ID = new Map(FIELDS.map((param) => [param.id, param]));
   // The lab server lists every .pla in data/; without it, the bundled seven.
@@ -268,12 +269,13 @@ function draw(state, job) {
   const { raster, surface, turtle } = rasterFor(job.width, job.height);
   const background = hex(job.bg);
   const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}) };
+  raster.smooth = !!job.smooth;
   let lines = 0, triangles = 0;
   const drawLine = surface.drawLine, drawTriangle = surface.drawTriangle;
   surface.drawLine = function (...args) { lines++; return drawLine.apply(this, args); };
   // "Show" in the toolbar: skip lines or triangles at paint time, after sorting, so the
   // ones that are painted land exactly where they would in the whole picture.
-  const keep = keeps(job.shapes);
+  const keep = keeps(job);
   if (keep) {
     const paint = surface.paint;
     surface.paint = function (item) { if (keep(item)) paint.call(this, item); };
@@ -367,7 +369,77 @@ function recordShapes(plant, options, frame, surface, turtle) {
 }
 
 // Which shapes get painted: stems are lines, 3D objects (leaves, petals, boxes) triangles.
-const keeps = (shapes) => (shapes === 'lines' ? (item) => item.isLine : shapes === 'triangles' ? (item) => !item.isLine : null);
+// ------------------------------------------------------------------ which part drew what
+
+// Every line and triangle is tagged with the part of the plant that drew it, in the
+// program's own terms (the sections and 3D objects of a .pla), so the lab can leave some
+// out. Parts can't simply be skipped: the turtle has to walk through them, or everything
+// beyond would move. So the draw methods are wrapped to keep a stack of "what's drawing
+// now", RasterSurface stamps each primitive with the top of it, and painting skips the
+// hidden kinds. The engine files are untouched.
+const PETAL_LAYERS = { 3: 'petals1', 4: 'petals2', 5: 'petals3', 6: 'petals4', 7: 'petals5', 8: 'sepals' };
+const kindStack = [];
+const currentKind = () => {
+  for (let i = kindStack.length - 1; i >= 0; i--) if (typeof kindStack[i] === 'string') return kindStack[i];
+  return 'other';
+};
+
+function installPartKinds() {
+  const wrap = (cls, method, kindFor) => {
+    const proto = E[cls]?.prototype;
+    if (!proto || typeof proto[method] !== 'function') return;
+    const original = proto[method];
+    proto[method] = function (...args) {
+      const kind = kindFor.apply(this, args);
+      if (kind === undefined) return original.apply(this, args);
+      kindStack.push(kind);
+      try { return original.apply(this, args); } finally { kindStack.pop(); }
+    };
+  };
+  wrap('Internode', 'drawInternode', () => 'internodes');
+  wrap('Internode', 'drawRootTop', () => 'rootTop');
+  wrap('Leaf', 'drawWithDirection', () => 'petioles'); // the stalk; blades and stipules push their own
+  wrap('Leaf', 'drawStipule', () => 'stipules');
+  wrap('Leaf', 'drawLeafOrLeaflet', function () { return this.isSeedlingLeaf ? 'seedlingLeaves' : 'leaves'; });
+  wrap('Meristem', 'draw', () => 'meristems');
+  wrap('Inflorescence', 'draw', () => 'inflorStalks');
+  wrap('Inflorescence', 'drawBracts', () => 'bracts');
+  wrap('Inflorescence', 'drawFlower', () => 'pedicels'); // the pedicel; the flower pushes its own
+  wrap('FlowerFruit', 'draw', function () { return this.stage >= 3 ? 'fruit' : this.stage === 1 ? 'buds' : 'petals1'; });
+  // drawFlower draws pistils and stamens, then one circle of 3D objects per layer.
+  wrap('FlowerFruit', 'drawFlower', () => ({ layer: 3 }));
+  wrap('FlowerFruit', 'drawWhorl', function (asOpening, count, length, width, color, taper, params) {
+    return params === this.params.tdoParams[1] ? 'styles' : 'filaments';
+  });
+  wrap('FlowerFruit', 'drawCircleOfTdos', function () {
+    const top = kindStack[kindStack.length - 1];
+    if (top === 'styles') return 'stigmas';
+    if (top === 'filaments') return 'anthers';
+    if (top && typeof top === 'object') return PETAL_LAYERS[top.layer++] ?? 'other';
+    return undefined;
+  });
+  const surface = E.RasterSurface?.prototype;
+  for (const method of ['drawLine', 'drawTriangle']) {
+    const original = surface?.[method];
+    if (typeof original !== 'function') continue;
+    surface[method] = function (...args) {
+      const kind = currentKind();
+      const item = original.apply(this, args);
+      if (item) item.kind = kind;
+      return item;
+    };
+  }
+}
+
+// Which shapes get painted: stems are lines, 3D objects (leaves, petals, boxes) triangles,
+// and any part kinds unticked under "Parts". A shape painted straight away (no sorting) is
+// painted while its part is still drawing, before it's stamped, so it reads the stack.
+const keeps = (job) => {
+  const hidden = new Set(job.hidden ?? []);
+  const shape = job.shapes === 'lines' ? (item) => item.isLine : job.shapes === 'triangles' ? (item) => !item.isLine : null;
+  if (!hidden.size) return shape;
+  return (item) => (!shape || shape(item)) && !hidden.has(item.kind ?? currentKind());
+};
 
 async function paintShapes(job, id) {
   const state = await plantFor(job);
@@ -380,11 +452,12 @@ async function paintShapes(job, id) {
   let shapes;
   E.POSING.drawingForOutput = true;
   try { shapes = recordShapes(plant, options, frame, surface, turtle); } finally { E.POSING.drawingForOutput = false; }
-  const keep = keeps(job.shapes);
+  const keep = keeps(job);
   const ordered = job.order === 'walk' ? shapes.walk : shapes.engine;
   const list = keep ? ordered.filter(keep) : ordered;
   const highlight = job.highlight ? hex(job.highlight) : null;
   surface.options = options; // paint() reads these; recording left them set, but be sure
+  raster.smooth = !!job.smooth;
 
   const frames = Math.max(1, Math.round((job.seconds || 4) * 60));
   const step = Math.max(1, Math.ceil(list.length / frames));

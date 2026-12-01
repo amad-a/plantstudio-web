@@ -261,6 +261,7 @@ export const TOPICS = [
       { file: 'src/model/surface.js', find: '  fillTriangle(', label: 'Raster.fillTriangle', note: 'scanline fill' },
       { file: 'src/model/surface.js', find: '  line(x0, y0, x1, y1, color, width = 1) {', label: 'Raster.line', note: 'Bresenham with a round brush' },
       { file: 'src/model/surface.js', find: '  disc(width) {', label: 'Raster.disc', note: 'the brush shape' },
+      { file: 'src/model/surface.js', find: '  lineSmooth(x0, y0, x1, y1, color, width = 1) {', label: 'Raster.lineSmooth', note: 'antialiased lines, for the Smooth lines switch (not in the original)' },
     ],
     tries: [
       { file: 'src/model/surface.js', find: '  finish() {', text: 'In <code>RasterSurface.finish</code>, comment out the <code>quicksort(…)</code> line and draw in Solids. Parts paint in walk order, so leaves behind the stem cover it: that\'s why the sort exists. Press ▶ Paint to watch it happen.' },

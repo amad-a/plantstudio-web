@@ -23,6 +23,9 @@ export class Raster {
     this.parts = new Int32Array(width * height); // and which part of it
     this.owner = 0;
     this.part = 0;
+    // Not in the original: true draws lines antialiased (lineSmooth) instead of with
+    // Bresenham's hard pixels. Triangle fills stay hard-edged either way.
+    this.smooth = false;
     this.discs = new Map();
   }
 
@@ -45,6 +48,7 @@ export class Raster {
 
   // Bresenham, clipped up front because zoomed-in lines run far off screen.
   line(x0, y0, x1, y1, color, width = 1) {
+    if (this.smooth) return this.lineSmooth(x0, y0, x1, y1, color, width);
     const value = opaque(color);
     const margin = width + 1;
     const clipped = clipLine(x0, y0, x1, y1, -margin, -margin, this.width + margin, this.height + margin);
@@ -64,6 +68,50 @@ export class Raster {
       const doubled = 2 * error;
       if (doubled >= dy) { error += dy; x0 += sx; }
       if (doubled <= dx) { error += dx; y0 += sy; }
+    }
+  }
+
+  // Antialiased: the line is a capsule (a round-ended stroke `width` wide, never thinner
+  // than 1), and each pixel near it is blended toward the colour by how much of it the
+  // capsule covers, estimated from the distance between the pixel's centre and the line.
+  // Not in the original; used when this.smooth is on.
+  lineSmooth(x0, y0, x1, y1, color, width = 1) {
+    const radius = Math.max(1, width) / 2, reach = radius + 1;
+    const top = Math.max(0, Math.floor(Math.min(y0, y1) - reach));
+    const bottom = Math.min(this.height - 1, Math.ceil(Math.max(y0, y1) + reach));
+    const minX = Math.max(0, Math.floor(Math.min(x0, x1) - reach));
+    const maxX = Math.min(this.width - 1, Math.ceil(Math.max(x0, x1) + reach));
+    if (top > bottom || minX > maxX) return;
+    const dx = x1 - x0, dy = y1 - y0, length2 = dx * dx + dy * dy;
+    // On each row, pixels within reach of the line lie within this far of it sideways.
+    const across = Math.abs(dy) > 1e-9 ? (reach * Math.sqrt(length2)) / Math.abs(dy) : Infinity;
+    const lowY = Math.min(y0, y1), highY = Math.max(y0, y1);
+    const value = opaque(color);
+    for (let y = top; y <= bottom; y++) {
+      const atY = Math.max(lowY, Math.min(highY, y));
+      const centre = Math.abs(dy) > 1e-9 ? x0 + ((atY - y0) * dx) / dy : x0;
+      const left = Math.max(minX, Math.floor(centre - across)), right = Math.min(maxX, Math.ceil(centre + across));
+      for (let x = left; x <= right; x++) {
+        const t = length2 ? Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / length2)) : 0;
+        const distance = Math.hypot(x - (x0 + t * dx), y - (y0 + t * dy));
+        const coverage = radius + 0.5 - distance;
+        if (coverage > 0) this.blend(y * this.width + x, value, Math.min(1, coverage));
+      }
+    }
+  }
+
+  // Mixes `value` (ABGR) into one pixel by `amount` (0..1). The pixel counts as the
+  // line's for picking once it's at least half covered.
+  blend(index, value, amount) {
+    const old = this.pixels[index];
+    const mix = (shift) => {
+      const a = (old >>> shift) & 255, b = (value >>> shift) & 255;
+      return Math.round(a + (b - a) * amount) << shift;
+    };
+    this.pixels[index] = (0xff000000 | mix(16) | mix(8) | mix(0)) >>> 0;
+    if (amount >= 0.5) {
+      this.owners[index] = this.owner;
+      this.parts[index] = this.part;
     }
   }
 
@@ -187,8 +235,10 @@ export class RasterSurface {
     const raster = this.raster;
     const p = item.points;
     raster.part = item.partID;
+    // Smooth lines take exact positions; Bresenham takes whole pixels.
+    const at = raster.smooth ? (v) => v : round;
     if (item.isLine) {
-      raster.line(round(p[0][0]), round(p[0][1]), round(p[1][0]), round(p[1][1]), item.lineColor, round(item.lineWidth));
+      raster.line(at(p[0][0]), at(p[0][1]), at(p[1][0]), at(p[1][1]), item.lineColor, at(item.lineWidth));
       return;
     }
     const ax = round(p[0][0]), ay = round(p[0][1]);
@@ -200,17 +250,21 @@ export class RasterSurface {
       // outlineWidth isn't in the original (its outlines are always 1 pixel); the video
       // tool sets it to thicken boxes and wire frames.
       const width = options.outlineWidth ?? 1;
-      raster.line(ax, ay, bx, by, color, width);
-      raster.line(bx, by, cx, cy, color, width);
-      raster.line(cx, cy, ax, ay, color, width);
+      edges(raster, p, at, color, width);
       return;
     }
     raster.fillTriangle(ax, ay, bx, by, cx, cy, color);
     const edge = options.drawLines && options.lineContrastIndex > 0 ? darkerColor(color, 10 * options.lineContrastIndex) : color;
-    raster.line(ax, ay, bx, by, edge);
-    raster.line(bx, by, cx, cy, edge);
-    raster.line(cx, cy, ax, ay, edge);
+    edges(raster, p, at, edge, 1);
   }
+}
+
+// A triangle's three edges, in the order the original drew them.
+function edges(raster, p, at, color, width) {
+  const ax = at(p[0][0]), ay = at(p[0][1]), bx = at(p[1][0]), by = at(p[1][1]), cx = at(p[2][0]), cy = at(p[2][1]);
+  raster.line(ax, ay, bx, by, color, width);
+  raster.line(bx, by, cx, cy, color, width);
+  raster.line(cx, cy, ax, ay, color, width);
 }
 
 // The original's own quicksort. It isn't stable, so paint order for equal z needs it.

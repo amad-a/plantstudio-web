@@ -29,7 +29,7 @@ const SOURCE_FILES = ['src/model/plant.js', 'src/model/parts.js', 'src/model/tur
 const DEFAULTS = {
   library: null, plant: null, age: null,
   draw: 'solids', lineWidth: 1, bg: '#ffffff', rotation: { x: 0, y: 0, z: 0 }, zoom: 1, pan: { x: 0, y: 0 }, fit: 'age', size: '640x480',
-  overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24, paintOrder: 'engine', paintSeconds: 6, spinSpeed: 45, shapes: 'all', highlight: '#ff0000', highlightOn: true, pngScale: 1, saveFile: 'My plants',
+  overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24, paintOrder: 'engine', paintSeconds: 6, spinSpeed: 45, shapes: 'all', highlight: '#ff0000', highlightOn: true, pngScale: 1, saveFile: 'My plants', smooth: false, hiddenParts: [], videoFormat: 'prores', videoHold: 2,
   overrides: {}, tab: 'pipeline', editor: 'vscode', compare: false, timeout: 10,
 };
 const STORE = 'plantLab.v1';
@@ -286,7 +286,7 @@ function buildJob() {
     library: S.library, plant: S.plant, overrides: { ...overrides() },
     age: Math.min(S.age ?? maturity(), lastDay()),
     overgrowth: { ...S.overgrowth }, draw: S.draw, lineWidth: S.lineWidth,
-    rotation: { ...S.rotation }, width, height, fit: S.fit, zoom: S.zoom, pan: { ...S.pan }, bg: S.bg, shapes: S.shapes,
+    rotation: { ...S.rotation }, width, height, fit: S.fit, zoom: S.zoom, pan: { ...S.pan }, bg: S.bg, shapes: S.shapes, smooth: S.smooth, hidden: [...S.hiddenParts],
   };
 }
 const jobKey = (job) => JSON.stringify(job);
@@ -459,10 +459,12 @@ async function play() {
   job.from = job.age >= lastDay() ? 0 : job.age;
   job.fps = S.fps;
   if (spinning) job.spin = S.spinSpeed;
+  const recording = await recorder.begin('grow', S.fps);
   try {
     await main.call('play', job, {
       onFrame: (message) => {
         showFrame($('canvas'), message);
+        recorder.add(message);
         S.age = message.stats.day;
         if (message.rotationX != null) S.rotation.x = message.rotationX;
         syncAge();
@@ -474,6 +476,7 @@ async function play() {
     engineFailed(error, 'main');
   } finally {
     playing = false;
+    if (recording) recorder.end('grow');
     $('play').textContent = '▶ Grow';
     save();
     renderProblems();
@@ -496,11 +499,13 @@ async function paint() {
   job.order = S.paintOrder;
   job.seconds = S.paintSeconds;
   job.highlight = S.highlightOn ? S.highlight : null;
+  const recording = await recorder.begin('paint', 60);
   const readout = $('paintReadout');
   let finished = false;
   try {
     const message = await main.call('paint', job, {
       onFrame: (frame) => {
+        recorder.add(frame);
         showFrame($('canvas'), frame);
         const p = frame.paint;
         const order = p.order === 'walk' ? 'walk order' : p.sorted ? 'back to front' : 'walk order (this mode doesn\'t sort)';
@@ -515,6 +520,7 @@ async function paint() {
     engineFailed(error, 'main');
   } finally {
     playing = false;
+    if (recording) recorder.end('paint');
     $('paint').textContent = '▶ Paint';
     if (!finished) readout.textContent = '';
     renderProblems();
@@ -522,6 +528,131 @@ async function paint() {
   }
 }
 $('paint').addEventListener('click', paint);
+// ------------------------------------------------------------------ recording video
+
+// With ● Rec on, the next ▶ Grow, Spin or ▶ Paint is recorded: each frame the picture
+// shows is sent to the lab server, which pipes it into ffmpeg (tools/plant-lab.mjs, the
+// same settings as tools/render-video.mjs). It stops when that animation stops.
+const SPIN_VIDEO_FPS = 30;
+const recorder = {
+  armed: false, id: null, owner: null, file: '', frames: 0, size: null, queue: Promise.resolve(), failed: null,
+  async begin(owner, fps) {
+    if (!this.armed || this.id) return false;
+    if (!root) { this.note('Recording needs the lab server (node tools/plant-lab.mjs).', true); return false; }
+    const [width, height] = S.size.split('x').map(Number);
+    const name = `${S.plant}-${owner}-${S.draw}`;
+    try {
+      const out = await post('/lab/video/start', { name, width, height, fps, format: S.videoFormat, scale: S.pngScale, hold: S.videoHold });
+      Object.assign(this, { id: out.id, owner, file: out.file, frames: 0, size: `${width}x${height}`, queue: Promise.resolve(), failed: null });
+      this.armed = false;
+      this.show();
+      return true;
+    } catch (error) {
+      this.note(`Couldn't start recording: ${error.message}`, true);
+      return false;
+    }
+  },
+  add(frame) {
+    if (!this.id) return;
+    if (`${frame.width}x${frame.height}` !== this.size) { this.end(this.owner); return; }
+    const id = this.id, bytes = frame.pixels.slice(0); // the picture keeps its own copy
+    this.frames++;
+    this.queue = this.queue.then(() => this.failed || fetch(`/lab/video/frame?id=${id}`, { method: 'POST', body: bytes })
+      .then(async (response) => { if (!response.ok) this.failed = new Error(await response.text()); }));
+    this.show();
+  },
+  async end(owner) {
+    if (!this.id || owner !== this.owner) return;
+    const id = this.id;
+    this.id = null;
+    this.note(`Finishing ${this.file}…`);
+    await this.queue;
+    try {
+      if (this.failed) throw this.failed;
+      const out = await post(`/lab/video/finish?id=${id}`, {});
+      this.note(`Saved ${out.file} (${out.frames} frames, ${fmt.format(out.seconds)} s).`, false, out.file);
+    } catch (error) {
+      post(`/lab/video/cancel?id=${id}`, {}).catch(() => {});
+      this.note(`Recording failed: ${error.message}`, true);
+    }
+    this.show();
+  },
+  show() {
+    const button = $('rec');
+    button.classList.toggle('on', this.armed || !!this.id);
+    button.textContent = this.id ? `● ${this.frames} frames` : this.armed ? '● Armed' : '● Rec';
+    button.title = this.id ? 'Recording: stops when the animation stops' : this.armed ? 'The next ▶ Grow, Spin or ▶ Paint will be recorded; click to cancel' : 'Record the next ▶ Grow, Spin or ▶ Paint as a video';
+  },
+  note(text, bad = false, file = null) {
+    const out = $('recNote');
+    out.replaceChildren(text, file ? ' ' : '', file ? h('button', { class: 'reveal', onclick: () => post('/lab/video/reveal', { file }) }, 'Show in Finder') : '');
+    out.className = `rec-note ${bad ? 'removed' : 'muted'}`;
+  },
+};
+async function post(url, body) {
+  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+$('rec').addEventListener('click', () => {
+  if (recorder.id) { // stop whatever is being recorded
+    if (recorder.owner === 'spin') stopSpin(); else main.endPlay();
+    return;
+  }
+  recorder.armed = !recorder.armed;
+  recorder.show();
+  if (recorder.armed) recorder.note('Armed: press ▶ Grow, Spin or ▶ Paint to record it.');
+});
+$('videoFormat').value = S.videoFormat;
+$('videoFormat').addEventListener('change', (event) => { S.videoFormat = event.target.value; save(); });
+
+// ------------------------------------------------------------------ parts to draw
+
+// The kinds the worker tags shapes with (installPartKinds), named as the .pla names them.
+const PART_GROUPS = [
+  ['Stems', [['internodes', 'Internodes'], ['rootTop', 'Root top']]],
+  ['Leaves', [['leaves', 'Leaves'], ['petioles', 'Petioles (and compound leaf rachis)'], ['stipules', 'Stipules'], ['seedlingLeaves', 'Seedling leaves']]],
+  ['Meristems', [['meristems', 'Meristems (buds)']]],
+  ['Inflorescences', [['inflorStalks', 'Peduncles and inflorescence internodes'], ['pedicels', 'Pedicels'], ['bracts', 'Bracts']]],
+  ['Flowers', [['buds', 'Flower buds'], ['petals1', 'Petals (first row)'], ['petals2', 'Second petal row'], ['petals3', 'Third petal row'],
+    ['petals4', 'Fourth petal row'], ['petals5', 'Fifth petal row'], ['sepals', 'Sepals'], ['styles', 'Styles (pistils)'], ['stigmas', 'Stigmas'],
+    ['filaments', 'Filaments (stamens)'], ['anthers', 'Anthers']]],
+  ['Fruit', [['fruit', 'Fruit (unripe and ripe)']]],
+];
+
+function buildPartsPanel() {
+  const panel = $('partsPanel');
+  const summary = () => {
+    const n = S.hiddenParts.length;
+    $('partsSummary').textContent = n ? `Parts drawn (${n} hidden)` : 'Parts drawn (all)';
+  };
+  const changed = () => { save(); summary(); requestRender(); };
+  const boxes = [];
+  const groups = PART_GROUPS.map(([title, kinds]) => h('fieldset', {}, h('legend', {}, title),
+    ...kinds.map(([id, label]) => {
+      const box = h('input', { type: 'checkbox', id: `part-${id}`, checked: !S.hiddenParts.includes(id) });
+      box.addEventListener('change', () => {
+        S.hiddenParts = box.checked ? S.hiddenParts.filter((k) => k !== id) : [...new Set([...S.hiddenParts, id])];
+        changed();
+      });
+      boxes.push([id, box]);
+      return h('div', { class: 'field-row' }, box, h('label', { for: `part-${id}` }, label));
+    })));
+  const setAll = (on) => {
+    S.hiddenParts = on ? [] : PART_GROUPS.flatMap(([, kinds]) => kinds.map(([id]) => id));
+    for (const [id, box] of boxes) box.checked = !S.hiddenParts.includes(id);
+    changed();
+  };
+  panel.replaceChildren(
+    h('div', { class: 'parts-actions' }, h('button', { onclick: () => setAll(true) }, 'All'), h('button', { onclick: () => setAll(false) }, 'None'),
+      h('span', { class: 'muted' }, 'Hidden parts still take up their place; the rest of the plant doesn\'t move.')),
+    h('div', { class: 'parts-groups' }, ...groups));
+  summary();
+}
+buildPartsPanel();
+
+$('smooth').checked = S.smooth;
+$('smooth').addEventListener('change', (event) => { S.smooth = event.target.checked; save(); requestRender(); });
 $('shapes').value = S.shapes;
 $('shapes').addEventListener('change', (event) => { S.shapes = event.target.value; save(); requestRender(); });
 $('highlightOn').checked = S.highlightOn;
@@ -574,11 +705,14 @@ async function spin() {
   const button = document.querySelector('[data-view="spin"]');
   button.textContent = '■ Spin';
   button.setAttribute('aria-pressed', 'true');
+  const recording = await recorder.begin('spin', SPIN_VIDEO_FPS);
   let last = performance.now();
   while (spinning) {
     await new Promise(requestAnimationFrame);
     const now = performance.now();
-    const seconds = Math.min(0.1, (now - last) / 1000);
+    // Recording turns by a fixed step a frame, so the video spins evenly however long
+    // each frame took to draw.
+    const seconds = recording ? 1 / SPIN_VIDEO_FPS : Math.min(0.1, (now - last) / 1000);
     last = now;
     if (playing || !main.alive || !baseValues) continue; // ▶ Grow spins it, ▶ Paint holds still
     S.rotation.x = wrapFloat(S.rotation.x + S.spinSpeed * seconds);
@@ -586,6 +720,7 @@ async function spin() {
       const message = await main.call('render', buildJob());
       if (!spinning || playing) continue;
       if (message.type === 'frame') {
+        recorder.add(message);
         showFrame($('canvas'), message);
         afterFrame(message);
       }
@@ -599,6 +734,7 @@ async function spin() {
 
 function stopSpin() {
   if (!spinning) return;
+  recorder.end('spin');
   spinning = false;
   const button = document.querySelector('[data-view="spin"]');
   button.textContent = 'Spin';
@@ -1045,7 +1181,7 @@ const LAB_KNOBS = {
     ref: { file: 'src/model/plant.js', find: '  draw(turtle) {', label: 'Plant.draw, which applies the rotation' },
   },
   pngScale: {
-    name: 'PNG and Copy scale', small: 'whole pixels per drawn pixel', type: 'select', render: false,
+    name: 'PNG, Copy and video scale', small: 'whole pixels per drawn pixel', type: 'select', render: false,
     options: [['1', '1× (exact size)'], ['2', '2×'], ['3', '3×'], ['4', '4×'], ['6', '6×'], ['8', '8×']],
     get: () => String(S.pngScale), set: (v) => { S.pngScale = Number(v); },
   },

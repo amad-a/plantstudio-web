@@ -41,6 +41,7 @@
             <option value="triangles">Triangles only (3D objects)</option>
           </select>
         </label>
+        <span class="check" title="Off: Bresenham's algorithm, hard pixels like the original. On: antialiased lines (Raster.lineSmooth). Triangle fills stay hard-edged."><input type="checkbox" id="smooth"><label for="smooth">Smooth lines</label></span>
         <span class="check" title="Draw the same settings with the code from your last git commit, side by side">
           <input type="checkbox" id="compare"><label for="compare">Compare with last commit</label>
         </span>
@@ -66,7 +67,23 @@
         <span class="check" title="Outline the shapes just painted, in this colour"><input type="checkbox" id="highlightOn"><label for="highlightOn">Highlight</label></span>
         <input type="color" id="highlight" value="#ff0000" aria-label="Highlight colour" class="highlight-color">
       </div>
+      <div class="toolbar record">
+        <button id="rec" title="Record the next ▶ Grow, Spin or ▶ Paint as a video">● Rec</button>
+        <label title="ffmpeg settings, as in tools/render-video.mjs">Video
+          <select id="videoFormat">
+            <option value="prores">ProRes 4444 .mov (QuickTime, editors)</option>
+            <option value="lossless">Lossless H.264 .mp4 (VLC, mpv, IINA)</option>
+            <option value="share">H.264 .mp4 for sharing</option>
+            <option value="png">PNG frames (folder)</option>
+          </select>
+        </label>
+        <span id="recNote" class="rec-note muted">Saved to videos/ in the repo. Size: Picture size × the PNG scale (Drawing tab).</span>
+      </div>
       <p id="paintReadout" class="paint-readout muted"></p>
+      <details class="parts" id="parts">
+        <summary id="partsSummary">Parts drawn (all)</summary>
+        <div id="partsPanel"></div>
+      </details>
 
       <div class="stage" id="stage">
         <figure class="view">

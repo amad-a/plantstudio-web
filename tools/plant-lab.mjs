@@ -8,7 +8,7 @@
 // usage: node tools/plant-lab.mjs [--port 8124] [--no-open]
 
 import { createServer } from 'node:http';
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { watch } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { dirname, extname, join, normalize, relative, resolve, sep } from 'node:path';
@@ -178,6 +178,88 @@ async function savePlantAs({ file, name, block, whole }) {
   return { file: `data/${file}.pla`, library: file, name, action };
 }
 
+// ------------------------------------------------------------------ videos
+
+// The page records what it shows: it sends each frame's RGBA pixels here, and they go
+// straight into ffmpeg with the same settings as tools/render-video.mjs. Videos land in
+// videos/ (gitignored).
+const VIDEOS = join(ROOT, 'videos');
+const ENCODE = {
+  prores: { ext: 'mov', args: ['-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuv444p10le'] },
+  lossless: { ext: 'mp4', args: ['-c:v', 'libx264rgb', '-qp', '0', '-preset', 'medium'] },
+  share: { ext: 'mp4', args: ['-c:v', 'libx264', '-crf', '12', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'] },
+  png: { ext: '', args: ['-c:v', 'png', '-start_number', '1'] },
+};
+const recordings = new Map();
+let nextRecording = 1;
+
+async function startVideo({ name, width, height, fps, format, scale, hold }) {
+  const bad = (message) => Object.assign(new Error(message), { status: 400 });
+  width = Number(width); height = Number(height); fps = Number(fps); scale = Math.max(1, Math.round(Number(scale) || 1));
+  if (!(width > 0 && height > 0 && width * height <= 4096 * 4096)) throw bad('Bad picture size');
+  if (!(fps > 0 && fps <= 120)) throw bad('Bad frame rate');
+  const encode = ENCODE[format];
+  if (!encode) throw bad('Bad format');
+  await new Promise((done, fail) => execFile('ffmpeg', ['-version'], (error) => (error ? fail(bad('ffmpeg is not installed (brew install ffmpeg)')) : done())));
+  const stem = `${String(name || 'plant').replace(/[^\w.-]+/g, '-').slice(0, 80)}-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
+  await mkdir(VIDEOS, { recursive: true });
+  let out = join(VIDEOS, encode.ext ? `${stem}.${encode.ext}` : stem), target = out;
+  if (format === 'png') { await mkdir(out, { recursive: true }); target = join(out, 'frame-%04d.png'); }
+  // Whole-pixel scaling only, like PNG export; "share" doubles small pictures as the tool does.
+  const k = format === 'share' && width * scale <= 1920 ? Math.max(scale, 2) : scale;
+  const filter = k > 1 ? ['-vf', `scale=iw*${k}:ih*${k}:flags=neighbor`] : [];
+  const ffmpeg = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-', ...filter, ...encode.args, target], { stdio: ['pipe', 'ignore', 'pipe'] });
+  let errors = '';
+  ffmpeg.stderr.on('data', (chunk) => {
+    errors += chunk.toString().split('\n').filter((line) => line.trim() && !/^Truncating packet of size \d+ to \d+$/.test(line.trim())).join('\n');
+  });
+  ffmpeg.stdin.on('error', () => {});
+  const id = String(nextRecording++);
+  recordings.set(id, { ffmpeg, out, width, height, fps, hold: Math.max(0, Number(hold) || 0), frames: 0, last: null,
+    closed: new Promise((done) => ffmpeg.on('close', (code) => done(code))), errors: () => errors });
+  console.log(`recording ${relative(ROOT, out)}`);
+  return { id, file: relative(ROOT, out) };
+}
+
+async function writeFrame(id, bytes) {
+  const r = recordings.get(id);
+  if (!r) throw Object.assign(new Error('No such recording'), { status: 400 });
+  if (bytes.length !== r.width * r.height * 4) throw Object.assign(new Error(`Frame is ${bytes.length} bytes, expected ${r.width * r.height * 4}`), { status: 400 });
+  r.last = bytes;
+  r.frames++;
+  if (!r.ffmpeg.stdin.write(bytes)) await new Promise((done) => r.ffmpeg.stdin.once('drain', done));
+  return { frames: r.frames };
+}
+
+async function finishVideo(id, cancel) {
+  const r = recordings.get(id);
+  if (!r) throw Object.assign(new Error('No such recording'), { status: 400 });
+  recordings.delete(id);
+  if (!cancel && r.last) {
+    for (let i = Math.round(r.hold * r.fps); i > 0; i--) {
+      if (!r.ffmpeg.stdin.write(r.last)) await new Promise((done) => r.ffmpeg.stdin.once('drain', done));
+    }
+  }
+  r.ffmpeg.stdin.end();
+  const code = await r.closed;
+  if (cancel || !r.frames) {
+    const { rm } = await import('node:fs/promises');
+    await rm(r.out, { recursive: true, force: true });
+    return { cancelled: true };
+  }
+  if (code !== 0) throw Object.assign(new Error(`ffmpeg failed (exit code ${code}): ${r.errors().slice(-400)}`), { status: 500 });
+  console.log(`saved ${relative(ROOT, r.out)} (${r.frames} frames)`);
+  return { file: relative(ROOT, r.out), path: r.out, frames: r.frames, seconds: (r.frames + Math.round(r.hold * r.fps)) / r.fps };
+}
+
+const readBody = (request, limit = 80 << 20) => new Promise((done, fail) => {
+  const chunks = [];
+  let size = 0;
+  request.on('data', (chunk) => { size += chunk.length; if (size > limit) request.destroy(); else chunks.push(chunk); });
+  request.on('end', () => done(Buffer.concat(chunks)));
+  request.on('error', fail);
+});
+
 const readJson = (request) => new Promise((done, fail) => {
   let body = '';
   request.setEncoding('utf8');
@@ -224,6 +306,31 @@ const server = createServer(async (request, response) => {
     if (path === '/lab/libraries') {
       response.writeHead(200, { 'Content-Type': 'application/json', ...NO_STORE });
       response.end(JSON.stringify(await libraries()));
+      return;
+    }
+    if (path.startsWith('/lab/video/') && request.method === 'POST') {
+      const origin = request.headers.origin;
+      if (origin && origin !== `http://127.0.0.1:${PORT}` && origin !== `http://localhost:${PORT}`) return notFound(response);
+      const id = url.searchParams.get('id');
+      let result;
+      try {
+        if (path === '/lab/video/start') result = await startVideo(await readJson(request));
+        else if (path === '/lab/video/frame') result = await writeFrame(id, await readBody(request));
+        else if (path === '/lab/video/finish') result = await finishVideo(id, false);
+        else if (path === '/lab/video/cancel') result = await finishVideo(id, true);
+        else if (path === '/lab/video/reveal') {
+          const file = resolve(ROOT, String((await readJson(request)).file ?? ''));
+          if (!file.startsWith(VIDEOS + sep)) return notFound(response);
+          if (process.platform === 'darwin') spawn('open', ['-R', file], { stdio: 'ignore', detached: true }).unref();
+          result = { ok: true };
+        } else return notFound(response);
+      } catch (error) {
+        response.writeHead(error.status ?? 500, { 'Content-Type': 'text/plain', ...NO_STORE });
+        response.end(error.message);
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json', ...NO_STORE });
+      response.end(JSON.stringify(result));
       return;
     }
     if ((path === '/lab/save' || path === '/lab/save-as') && request.method === 'POST') {

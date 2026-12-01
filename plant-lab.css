@@ -308,3 +308,17 @@ a.open:visited { color: var(--accent); }
 .save-as label { display: flex; align-items: center; gap: 4px; }
 .save-as input.save-name { width: 180px; }
 .save-as input.save-file { width: 160px; }
+
+/* Parts to draw */
+details.parts { margin: 0 0 6px; }
+details.parts summary { cursor: pointer; }
+.parts-actions { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+.parts-actions button { min-width: 0; padding: 0 8px; }
+.parts-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 8px; }
+.parts-groups fieldset { margin: 0; padding: 2px 8px 4px; }
+.parts-groups .field-row { margin: 2px 0; }
+
+/* Recording */
+#rec.on { color: #c00000; font-weight: bold; }
+.rec-note { font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rec-note button.reveal { min-width: 0; padding: 0 6px; min-height: 18px; font-size: 11px; }
