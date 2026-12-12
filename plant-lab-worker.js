@@ -8,13 +8,19 @@
 const BASE = new URL(self.location.href).searchParams.get('base') || './';
 let LIBRARIES = ['Wildflowers', 'Garden flowers', 'Garden plants', 'Bushes and shrubs', 'Grassy plants', 'New version 2 plants', 'Strange breeder plants'];
 const NEEDS = {
-  'src/model/plant.js': ['parsePlantFile', 'plantToText', 'plantsToFile'],
+  'src/model/plant.js': ['parsePlantFile'],
   'src/model/params.js': ['PARAMS'],
   'src/model/turtle.js': ['Turtle', 'DRAW_MODES'],
   'src/model/surface.js': ['Raster', 'RasterSurface'],
   'src/model/support.js': ['rgb', 'calcSCurveCoeffs', 'scurve'],
   'src/model/parts.js': ['POSING'],
+  'src/model/tdo.js': ['Tdo'],
 };
+// The plant file you opened (a snapshot, <name>.json) is this library's one plant: its
+// original PlantStudio plant, renamed. The page applies the snapshot's differences from
+// that original as knob changes, so the Changes tab always compares with the original.
+const MINE = 'plants/';
+let opened = null; // the open plant file, with its overrides worked out here
 
 let E = null; // every export the engine files have, merged
 let FIELDS = [], BY_ID = new Map();
@@ -68,6 +74,7 @@ async function init() {
     const plants = await library(name);
     groups.push({ library: name, plants: plants.map((plant) => plant.name) });
   }
+  libraries.set(MINE, []);
   return {
     groups,
     fields: FIELDS.map(({ id, name, type, path, unit, hint, lower, upper, also, section, scurve, def, fade, of }) =>
@@ -86,11 +93,71 @@ async function library(name) {
   return libraries.get(name);
 }
 
+// A snapshot becomes its original plant (or, if that's gone, the first PlantStudio plant)
+// under the snapshot's name, and its values that differ from that plant become overrides.
+// The page sends the file it opened ({ name, data }); back come its overrides.
+async function openFile(job) {
+  const snap = { ...job.data, name: job.name };
+  libraries.set(MINE, []);
+  await loadSnapshot(snap);
+  opened = snap;
+  grown = null; // another file may have had the same name
+  const { source, orphan, overrides, unknown, view, parts, time, output } = snap;
+  return { source, orphan, overrides, unknown, settings: { view, parts, time, output } };
+}
+
+async function loadSnapshot(snap) {
+  const source = snap.source ?? {};
+  let base = null;
+  try { base = (await library(source.library)).find((plant) => plant.name === source.plant); } catch { /* library gone */ }
+  snap.orphan = !base;
+  base ??= (await library(LIBRARIES[0]))[0];
+  const plant = base.copy();
+  plant.name = snap.name;
+  snap.source = { library: source.library, plant: source.plant };
+  snap.overrides = {};
+  snap.unknown = [];
+  for (const [id, value] of Object.entries(snap.plant ?? {})) {
+    const param = BY_ID.get(id);
+    if (!param) { snap.unknown.push(id); continue; }
+    let ours;
+    try { ours = fullValue(param, base.get(param)); } catch { continue; }
+    if (JSON.stringify(ours) !== JSON.stringify(value)) snap.overrides[id] = value;
+  }
+  snap.base = { library: snap.orphan ? LIBRARIES[0] : source.library, plant: base.name };
+  libraries.get(MINE).push(plant);
+}
+
 async function findPlant(job) {
   const plants = await library(job.library);
   const plant = plants.find((each) => each.name === job.plant);
   if (!plant) throw new Error(`No plant "${job.plant}" in ${job.library}`);
   return plant;
+}
+
+// Every parameter as plain JSON, 3D objects included (points and triangles), for snapshots.
+function fullValue(param, value) {
+  if (param.type === 'tdo') return { name: value.name, points: value.points, triangles: value.triangles, origin: value.originPointIndex };
+  return plainValue(param, value);
+}
+
+function tdoFrom(value) {
+  const tdo = new E.Tdo(value.name ?? '');
+  tdo.points = (value.points ?? []).map((p) => [...p]);
+  tdo.triangles = (value.triangles ?? []).map((t) => [...t]);
+  tdo.originPointIndex = value.origin ?? 0;
+  return tdo;
+}
+
+// The plant with the knob changes in, as a snapshot's plant: every parameter's value.
+async function snapshotPlant(job) {
+  const plant = (await findPlant(job)).copy();
+  applyOverrides(plant, job.overrides);
+  const values = {};
+  for (const param of FIELDS) {
+    try { values[param.id] = fullValue(param, plant.get(param)); } catch { /* path gone */ }
+  }
+  return { values, source: job.library === MINE && opened ? opened.source : { library: job.library, plant: job.plant } };
 }
 
 function plainValue(param, value) {
@@ -111,48 +178,17 @@ async function plantInfo(job) {
 
 // ------------------------------------------------------------------ saving and loading
 
-// The plant with the knob changes in, as a whole .pla file and as the one line each
-// changed parameter has in it (what the server writes into data/).
-async function exportPlant(job) {
-  const plant = (await findPlant(job)).copy();
-  const skipped = applyOverrides(plant, job.overrides);
-  if (job.name) plant.name = job.name; // "save as" under another name
-  const text = E.plantToText(plant);
-  const lines = {};
-  for (const id of Object.keys(job.overrides ?? {})) {
-    if (skipped.includes(id)) continue;
-    const line = text.split('\r\n').find((row) => row.includes(`[${id}] =`) && !row.startsWith(' '));
-    if (line) lines[id] = line;
-    else if (BY_ID.get(id)?.fade && job.overrides[id] == null) lines[id] = null; // fade turned off: drop its line
-  }
-  return { file: E.plantsToFile([plant], { x: 0, y: 0 }, 1), block: text, lines, skipped };
-}
-
-// Reads a .pla and returns how its plant differs from this one, as knob changes. Picks
-// the plant with the same name, or the file's first.
-async function diffPlant(job) {
-  const plants = E.parsePlantFile(job.text).plants;
-  if (!plants.length) throw new Error('No plants in that file');
-  const theirs = plants.find((plant) => plant.name === job.plant) ?? plants[0];
-  const ours = await findPlant(job);
-  const overrides = {}, objects = [];
-  for (const param of FIELDS) {
-    let a, b;
-    try { a = plainValue(param, ours.get(param)); b = plainValue(param, theirs.get(param)); } catch { continue; }
-    if (JSON.stringify(a) === JSON.stringify(b)) continue;
-    if (param.type === 'tdo') objects.push(param.name);
-    else overrides[param.id] = b;
-  }
-  return { name: theirs.name, sameName: theirs.name === job.plant, count: plants.length, overrides, objects };
-}
-
 // ------------------------------------------------------------------ growing
 
 function applyOverrides(plant, overrides) {
   const skipped = [];
   for (const [id, value] of Object.entries(overrides ?? {})) {
     const param = BY_ID.get(id);
-    if (!param || param.type === 'tdo') { skipped.push(id); continue; }
+    if (!param) { skipped.push(id); continue; }
+    if (param.type === 'tdo') {
+      if (value && typeof value === 'object') plant.set(param, tdoFrom(value)); // from a snapshot
+      continue;
+    }
     plant.set(param, param.scurve ? { ...plant.get(param), ...value } : value);
   }
   const g = plant.pGeneral;
@@ -515,8 +551,8 @@ self.onmessage = async ({ data }) => {
     else if (type === 'render') await render(job, id);
     else if (type === 'play') await play(job, id);
     else if (type === 'paint') await paintShapes(job, id);
-    else if (type === 'export') post({ type: 'export', id, ...(await exportPlant(job)) });
-    else if (type === 'diff') post({ type: 'diff', id, ...(await diffPlant(job)) });
+    else if (type === 'snapshot') post({ type: 'snapshot', id, ...(await snapshotPlant(job)) });
+    else if (type === 'open') post({ type: 'open', id, ...(await openFile(job)) });
     else if (type === 'stop') current = -1;
   } catch (error) {
     if (type === 'render' || type === 'play' || type === 'paint') grown = null; // don't keep a half-grown plant

@@ -140,7 +140,8 @@ node tools/plant-lab.mjs      # serves the repo at http://127.0.0.1:8124/plant-l
 ```
 
 - **Knobs** for size, colours, growth, age, nodes, angles and drawing. They change a plant's
-  parameters in the browser only and never touch the `.pla` files.
+  parameters in the browser until you save it as one of your plants, and never touch the
+  `.pla` files.
 - **A reference sheet** for each topic: what happens, each parameter's "code" button (every line
   that reads it), the main functions (they open in your editor), and edits to try.
 - **Live reload.** Save any file under `src/` and the drawing is redone with your code.
@@ -160,12 +161,20 @@ node tools/plant-lab.mjs      # serves the repo at http://127.0.0.1:8124/plant-l
 - **Parts drawn** hides parts of the plant by their .pla names (petioles, bracts, sepals,
   anthers, fruit…) without moving the rest, and **Smooth lines** swaps Bresenham's hard-pixel
   lines for antialiased ones.
-- **Save and load knob changes** on the Changes tab. They're kept in your browser until you
-  save them: **Save as a new plant** writes the plant under a name you choose into a `.pla` of
-  your own in `data/` (the same name replaces that plant in the file, a new name adds one, and
-  the bundled libraries are never written this way). You can also write the changed lines
-  straight into the plant's own library file, download the plant as a `.pla`, or load the
-  differences from a `.pla` back into knobs. Any `.pla` in `data/` appears in the plant list.
+- **Your plants** are plant files (`<name>.json`, in `plants/` unless you save them elsewhere).
+  A plant file is the whole plant (every parameter, 3D objects and fade colours included, and
+  the PlantStudio plant it started from) plus how the lab shows it: angle, zoom, pan, size,
+  fit, draw mode, background, gradient, parts drawn, age, overgrowth and output settings.
+  **Open…** (beside the plant list) and **Save as…** use the macOS file dialogs. With a plant
+  file open, **Save** (or ⌘S) writes back to it; with a PlantStudio plant open, ⌘S is Save as….
+  The PlantStudio plants in `data/` are only starting points; the lab never writes them. Edits
+  stay in the browser until you save, and **● unsaved** by the plant's name says so. The
+  Changes tab always compares with the original PlantStudio plant, and each plant keeps its
+  own view. `plant-lab.html#open=/path/to/plant.json` opens a file directly.
+- **Finder icons.** Saving gives the file a picture of the plant, as shown, for its icon.
+  macOS keeps custom icons outside the file's contents, so git and some copies drop them:
+  plants in `plants/` also keep the picture in `plants/thumbnails/`, and the lab server puts
+  missing icons back when it starts. Opening a file that has no icon gives it one.
 - **Compare with last commit** draws the same plant with the code from `git HEAD` beside
   yours, and counts the pixels that differ.
 
@@ -177,8 +186,10 @@ default, which every Mac player and editor reads correctly; `--format lossless` 
 RGB H.264, which only VLC, mpv and IINA read correctly. It needs Node and ffmpeg.
 
 ```sh
-node tools/render-video.mjs --list                       # the bundled plants
+node tools/render-video.mjs --list                       # your plants and the bundled ones
 node tools/render-video.mjs phlox --size 3840x2160      # 4K ProRes 4444, +150 days at 3% a day
+node tools/render-video.mjs "Pink daisy big"            # one of your plants (plants/*.json), with its
+                                                         # saved draw mode, background and frame rate
 node tools/render-video.mjs thistle --mode swell --draw boxes --bg '#ffe8f0' --format lossless
 node tools/render-video.mjs --help                       # every option
 ```

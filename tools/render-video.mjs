@@ -10,10 +10,12 @@ import { spawn, execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { parsePlantFile } from '../src/model/plant.js';
+import { parsePlantFile, FADE_FIELDS } from '../src/model/plant.js';
+import { PARAMS } from '../src/model/params.js';
+import { Tdo } from '../src/model/tdo.js';
 import { Turtle, DRAW_MODES } from '../src/model/turtle.js';
 import { Raster, RasterSurface } from '../src/model/surface.js';
-import { rgb } from '../src/model/support.js';
+import { rgb, calcSCurveCoeffs } from '../src/model/support.js';
 import { fitPlant, centerAtScale, drawPlantInto } from '../src/ui/thumbnail.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,8 +25,12 @@ const HELP = `Render a PlantStudio plant growing, with overgrowth, to a video.
 usage: plantvideo <plant> [options]
        plantvideo --list
 
-  <plant>              a plant's name from the bundled libraries (e.g. phlox, "garden tomato"),
-                       or a path to a .pla file (its first plant, or --pick NAME)
+  <plant>              one of your plants (plants/<name>.json, saved in the plant lab), a plant's
+                       name from the bundled libraries (e.g. phlox, "garden tomato"), or a path
+                       to a .json snapshot or a .pla file (its first plant, or --pick NAME).
+                       Your plants come first, and bring their own draw mode, outline width,
+                       background, frame rate and (if they have any) overgrowth, unless you
+                       give those options here
 
 Growth
   --days N             extra days past maturity (default 150; 0 = the original's life only)
@@ -67,20 +73,20 @@ function fail(message) {
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    days: { type: 'string', default: '150' },
-    rate: { type: 'string', default: '3' },
-    mode: { type: 'string', default: 'wake' },
-    draw: { type: 'string', default: 'solids' },
-    'line-width': { type: 'string', default: '1' },
+    days: { type: 'string' },
+    rate: { type: 'string' },
+    mode: { type: 'string' },
+    draw: { type: 'string' },
+    'line-width': { type: 'string' },
     size: { type: 'string', default: '1920x1080' },
     'mature-scale': { type: 'boolean', default: false },
     zoom: { type: 'string', default: '1' },
-    bg: { type: 'string', default: '#ffffff' },
+    bg: { type: 'string' },
     tile: { type: 'string' },
     'tile-width': { type: 'string', default: '32' },
     pixel: { type: 'string', default: '3' },
     format: { type: 'string', default: 'prores' },
-    fps: { type: 'string', default: '24' },
+    fps: { type: 'string' },
     hold: { type: 'string', default: '2' },
     spins: { type: 'string', default: '0' },
     'spin-step': { type: 'string', default: '2' },
@@ -114,6 +120,8 @@ if (opt.help) {
   process.exit(0);
 }
 if (opt.list) {
+  const mine = existsSync(join(ROOT, 'plants')) ? readdirSync(join(ROOT, 'plants')).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort() : [];
+  if (mine.length) console.log(`Your plants (plants/):\n  ${mine.join(', ')}`);
   for (const { library, plants } of libraries()) console.log(`${library}:\n  ${plants.map((p) => p.name).join(', ')}`);
   process.exit(0);
 }
@@ -122,7 +130,39 @@ if (positionals.length !== 1) {
   process.exit(positionals.length ? 1 : 0);
 }
 
+// A snapshot from the plant lab (plants/<name>.json): its original PlantStudio plant with
+// every saved value set, 3D objects and fade colours included.
+const BY_ID = new Map([...PARAMS.filter((p) => p.type !== 'header'), ...FADE_FIELDS].map((p) => [p.id, p]));
+let snapshot = null;
+function fromSnapshot(path) {
+  let data;
+  try { data = JSON.parse(readFileSync(path, 'utf8')); } catch (error) { fail(`couldn't read ${path}: ${error.message}`); }
+  const all = libraries().filter(({ library }) => library === data.source?.library).flatMap(({ plants }) => plants);
+  const original = all.find((p) => p.name === data.source?.plant) ?? libraries()[0].plants[0];
+  const plant = original.copy();
+  plant.name = path.split('/').pop().replace(/\.json$/i, '');
+  for (const [id, value] of Object.entries(data.plant ?? {})) {
+    const param = BY_ID.get(id);
+    if (!param) continue;
+    if (param.type === 'tdo') {
+      const tdo = new Tdo(value.name ?? '');
+      tdo.points = (value.points ?? []).map((q) => [...q]);
+      tdo.triangles = (value.triangles ?? []).map((q) => [...q]);
+      tdo.originPointIndex = value.origin ?? 0;
+      plant.set(param, tdo);
+    } else plant.set(param, param.scurve ? { ...plant.get(param), ...value } : value);
+  }
+  const g = plant.pGeneral;
+  g.ageAtWhichFloweringStarts = Math.min(g.ageAtWhichFloweringStarts, g.ageAtMaturity);
+  for (const curve of [g.growthSCurve, plant.pFruit.sCurveParams, plant.pLeaf.sCurveParams]) calcSCurveCoeffs(curve);
+  snapshot = data;
+  return plant;
+}
+
 function findPlant(query) {
+  if (query.toLowerCase().endsWith('.json')) return existsSync(query) ? fromSnapshot(query) : fail(`no file ${query}`);
+  const mine = join(ROOT, 'plants', `${query}.json`);
+  if (existsSync(mine)) return fromSnapshot(mine);
   if (query.toLowerCase().endsWith('.pla') || existsSync(query)) {
     if (!existsSync(query)) fail(`no file ${query}`);
     const plants = decode(query);
@@ -145,6 +185,16 @@ function findPlant(query) {
 // ------------------------------------------------------------------ settings
 
 const base = findPlant(positionals[0]);
+// Options you didn't give: from the snapshot if it has them, else the usual defaults.
+{
+  const s = snapshot ?? {};
+  const grown = s.time?.overgrowth?.days > 0 ? s.time.overgrowth : null;
+  const fallback = {
+    days: grown ? grown.days : 150, rate: grown ? grown.rate : 3, mode: grown ? grown.mode : 'wake',
+    draw: s.view?.draw ?? 'solids', 'line-width': s.view?.lineWidth ?? 1, bg: s.view?.bg ?? '#ffffff', fps: s.output?.fps ?? 24,
+  };
+  for (const [name, value] of Object.entries(fallback)) opt[name] ??= String(value);
+}
 const days = number('days', { min: 0, max: 2000, integer: true });
 const rate = number('rate', { min: 0, max: 100 }) / 100;
 const mode = oneOf('mode', ['wake', 'swell', 'none']);

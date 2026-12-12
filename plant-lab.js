@@ -27,10 +27,22 @@ const SOURCE_FILES = ['src/model/plant.js', 'src/model/parts.js', 'src/model/tur
 // ------------------------------------------------------------------ settings
 
 const DEFAULTS = {
-  library: null, plant: null, age: null,
+  library: null, plant: null, file: null, age: null,
   draw: 'solids', lineWidth: 1, gradient: 0, bg: '#ffffff', rotation: { x: 0, y: 0, z: 0 }, zoom: 1, pan: { x: 0, y: 0 }, fit: 'age', size: '640x480',
-  overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24, paintOrder: 'engine', paintSeconds: 6, spinSpeed: 45, shapes: 'all', highlight: '#ff0000', highlightOn: true, pngScale: 1, saveFile: 'My plants', smooth: false, hiddenParts: [], videoFormat: 'prores', videoHold: 2,
-  overrides: {}, tab: 'pipeline', editor: 'vscode', compare: false, timeout: 10,
+  overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24, paintOrder: 'engine', paintSeconds: 6, spinSpeed: 45, shapes: 'all', highlight: '#ff0000', highlightOn: true, pngScale: 1, smooth: false, hiddenParts: [], videoFormat: 'prores', videoHold: 2,
+  overrides: {}, views: {}, snapSaved: {}, tab: 'pipeline', editor: 'vscode', compare: false, timeout: 10,
+};
+// How a plant is shown. Each plant keeps its own (S.views), so switching plants doesn't
+// carry one plant's angle or hidden parts over to the next.
+const VIEW_KEYS = ['age', 'draw', 'lineWidth', 'gradient', 'smooth', 'bg', 'rotation', 'zoom', 'pan', 'fit', 'size', 'overgrowth', 'shapes', 'hiddenParts', 'highlight', 'highlightOn'];
+// Output settings stay the same across plants, but a snapshot keeps them too.
+const OUTPUT_KEYS = ['fps', 'paintOrder', 'paintSeconds', 'spinSpeed', 'pngScale', 'videoFormat', 'videoHold'];
+// How a snapshot file groups them.
+const SNAPSHOT_GROUPS = {
+  view: ['draw', 'lineWidth', 'gradient', 'smooth', 'bg', 'rotation', 'zoom', 'pan', 'fit', 'size'],
+  parts: ['shapes', 'hiddenParts', 'highlight', 'highlightOn'],
+  time: ['age', 'overgrowth'],
+  output: OUTPUT_KEYS,
 };
 const STORE = 'plantLab.v1';
 let S = (() => {
@@ -41,6 +53,7 @@ let S = (() => {
       for (const [id, value] of Object.entries(fades)) ((saved.overrides ??= {})[key] ??= {})[`${id}Gradient`] ??= value;
     }
     delete saved.gradients;
+    delete saved.saveFile; // "Save as" into a .pla is gone: plants are snapshots now
     return { ...structuredClone(DEFAULTS), ...saved, rotation: { ...DEFAULTS.rotation, ...saved.rotation }, pan: { ...DEFAULTS.pan, ...saved.pan }, overgrowth: { ...DEFAULTS.overgrowth, ...saved.overgrowth } };
   } catch {
     return structuredClone(DEFAULTS);
@@ -52,9 +65,17 @@ function save() {
   saveTimer = setTimeout(() => {
     try { localStorage.setItem(STORE, JSON.stringify(S)); } catch { /* private window */ }
   }, 200);
+  markUnsaved();
 }
 
-const plantKey = () => `${S.library}/${S.plant}`;
+const MINE = 'plants/'; // the worker's name for the open plant file
+const isSnapshot = () => S.library === MINE && !!S.file;
+// A plant file is known by where it is, so two files with the same name don't mix.
+const plantKey = () => (S.library === MINE ? `${MINE}/${S.file}` : `${S.library}/${S.plant}`);
+const pick = (from, keys) => Object.fromEntries(keys.filter((k) => from[k] !== undefined).map((k) => [k, structuredClone(from[k])]));
+const viewDefaults = () => pick(DEFAULTS, VIEW_KEYS);
+// JSON with its keys sorted, so the same state always gives the same text.
+const stable = (value) => JSON.stringify(value, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v));
 const overrides = () => (S.overrides[plantKey()] ??= {});
 // Gradient colours per face colour knob ({ field id: TColor }), kept apart from the
 // overrides because they aren't plant parameters and never go into a .pla file.
@@ -198,6 +219,13 @@ async function startEngines() {
   problems.delete('runtime');
   problems.delete('timeout');
   onReady(ready);
+  if (isSnapshot()) await reopen();
+  // plant-lab.html#open=/path/to/plant.json opens that plant file.
+  const wanted = /^#open=(.+)$/.exec(location.hash);
+  if (wanted) {
+    history.replaceState(null, '', location.pathname);
+    try { await openFile(await post('/lab/plant/read', { path: decodeURIComponent(wanted[1]) })); } catch (error) { setStatus(`Couldn't open it: ${error.message}`); }
+  }
   if (S.compare) startCompare();
   await loadPlantInfo();
 }
@@ -227,20 +255,16 @@ function restartEngines(reason) {
 // ------------------------------------------------------------------ plants & parameters
 
 function onReady(ready) {
-  groups = ready.groups;
+  groups = ready.groups.filter((group) => group.plants.length);
   const firstTime = !fields.length;
   fields = ready.fields;
   fieldById = new Map(fields.map((field) => [field.id, field]));
-  const select = $('plant');
-  select.replaceChildren(...groups.map((group) => h('optgroup', { label: group.library },
-    ...group.plants.map((name) => h('option', { value: JSON.stringify([group.library, name]) }, name)))));
-  const known = groups.some((group) => group.library === S.library && group.plants.includes(S.plant));
-  if (!known) {
-    S.library = groups[0].library;
-    S.plant = groups[0].plants[0];
-    S.age = null;
-  }
-  select.value = JSON.stringify([S.library, S.plant]);
+  if (S.library === MINE && !S.file) S.file = `plants/${S.plant}.json`; // before plant files had paths
+  // A plant file is opened again by startEngines (the engine forgets it on every reload).
+  const known = isSnapshot() || groups.some((group) => group.library === S.library && group.plants.includes(S.plant));
+  if (!known) switchPlant(groups[0].library, groups[0].plants[0], { load: false });
+  fillPlantList();
+  markUnsaved();
   if (firstTime) renderPanel();
 }
 
@@ -253,9 +277,9 @@ async function loadPlantInfo() {
     engineFailed(error, 'main');
     return;
   }
-  if (S.age == null) S.age = maturity();
   syncAge();
   renderPanel();
+  updateChangedMarks();
   requestRender();
 }
 
@@ -867,11 +891,8 @@ document.addEventListener('keydown', (event) => {
 // ------------------------------------------------------------------ toolbar
 
 $('plant').addEventListener('change', (event) => {
-  [S.library, S.plant] = JSON.parse(event.target.value);
-  S.age = null;
-  baseValues = null;
-  save();
-  loadPlantInfo();
+  const [library, plant] = JSON.parse(event.target.value);
+  if (library !== MINE) switchPlant(library, plant);
 });
 $('draw').value = S.draw;
 $('draw').addEventListener('change', (event) => {
@@ -1316,7 +1337,7 @@ function renderPanel() {
     const box = h('fieldset', {}, h('legend', {}, 'Knobs'));
     if (!baseValues) box.append(h('p', { class: 'muted' }, 'Knobs appear once the engine has loaded the plant.'));
     else {
-      box.append(h('p', { class: 'muted' }, `Changes apply to ${S.plant} only and are kept in this browser, not in the .pla file. Hover a name for its description; "code" shows where it's read.`));
+      box.append(h('p', { class: 'muted' }, `Changes apply to ${S.plant} only and stay in this browser until you save (Changes tab). Hover a name for its description; "code" shows where it's read.`));
       for (const key of labKeys) box.append(labKnob(key));
       for (const id of topic.featured ?? []) if (fieldById.has(id)) box.append(paramKnob(fieldById.get(id)));
       const featured = new Set(topic.featured ?? []);
@@ -1357,12 +1378,16 @@ function renderPanel() {
 function changesPanel() {
   const out = [];
   const mine = Object.entries(overrides());
+  const snap = isSnapshot() ? opened : null;
   const box = h('fieldset', {}, h('legend', {}, `Parameter changes · ${S.plant ?? ''}`));
+  if (snap?.source) box.append(h('p', { class: 'muted' }, snap.orphan
+    ? `Started from ${snap.source.plant} (${snap.source.library}), which isn't in data/ any more, so these are compared with another PlantStudio plant.`
+    : `Compared with the PlantStudio plant it started from: ${snap.source.plant} (${snap.source.library}).`));
   if (!mine.length) box.append(h('p', { class: 'muted' }, 'None. Changes you make with the knobs show up here.'));
   else {
     box.append(h('table', { class: 'changes-table' }, h('tbody', {}, ...mine.map(([id, value]) => {
       const field = fieldById.get(id);
-      const show = (v) => (v == null ? 'none' : field?.type === 'color' ? toHex(v) : field?.scurve ? `${v.x1} ${v.y1} ${v.x2} ${v.y2}` : String(v));
+      const show = (v) => (v == null ? 'none' : field?.type === 'color' ? toHex(v) : field?.scurve ? `${v.x1} ${v.y1} ${v.x2} ${v.y2}` : field?.type === 'tdo' ? (v.name ?? String(v)) : String(v));
       return h('tr', {},
         h('td', {}, field?.name ?? id, h('div', { class: 'mono muted' }, field ? pathText(field.path) : 'unknown parameter')),
         h('td', { class: 'num' }, baseValues && id in baseValues ? show(baseValues[id]) : '?', ' → ', h('b', {}, show(value))),
@@ -1370,10 +1395,10 @@ function changesPanel() {
     }))));
     box.append(h('p', {}, h('button', { onclick: () => { S.overrides[plantKey()] = {}; save(); requestRender(); renderPanel(); updateChangedMarks(); syncAge(); } }, 'Reset all for this plant')));
   }
-  box.append(saveControls(mine.length));
-  const others = Object.entries(S.overrides).filter(([key, o]) => key !== plantKey() && Object.keys(o).length);
-  if (others.length) box.append(h('p', { class: 'muted' }, `Other plants with changes: ${others.map(([key, o]) => `${key.split('/').pop()} (${Object.keys(o).length})`).join(', ')}.`));
+  const others = Object.entries(S.overrides).filter(([key, o]) => key !== plantKey() && !key.startsWith(MINE) && Object.keys(o).length);
+  if (others.length) box.append(h('p', { class: 'muted' }, `PlantStudio plants with changes you haven't saved: ${others.map(([key, o]) => `${key.split('/').pop()} (${Object.keys(o).length})`).join(', ')}.`));
   out.push(box);
+  out.push(saveControls());
 
   const code = h('fieldset', {}, h('legend', {}, 'Code changes since the last commit'));
   if (!root) code.append(h('p', { class: 'muted' }, 'Needs the lab server (node tools/plant-lab.mjs).'));
@@ -1412,9 +1437,136 @@ function changesPanel() {
   return out;
 }
 
-// ------------------------------------------------------------------ saving and loading
+// ------------------------------------------------------------------ your plants (plant files)
 
-// The knob changes live in this browser (localStorage) until you save them somewhere.
+// Your plants are plant files (<name>.json, in plants/ unless you put them elsewhere): every
+// parameter of the plant, the PlantStudio plant it started from, and how the lab shows it
+// (angle, zoom, size, parts, age, colours, output settings). Open… and Save as… use macOS's
+// own dialogs through the lab server, which also gives each file a picture of the plant as
+// its Finder icon. The PlantStudio plants in data/ are only starting points; the lab never
+// writes them. Edits stay in this browser until you save, and "unsaved" by the plant's
+// name says when the open file differs from what's on disk.
+let opened = null; // the open plant file: { path, name, saved, source, orphan, overrides, settings, unknown, engine, engineNow }
+const SETTING_KEYS = [...VIEW_KEYS, ...OUTPUT_KEYS];
+function flatSettings(settings) { return Object.assign({}, ...Object.values(settings ?? {})); }
+function groupSettings(flat) { return Object.fromEntries(Object.entries(SNAPSHOT_GROUPS).map(([group, keys]) => [group, pick(flat, keys)])); }
+
+// What "saved" means: the knob changes and the view. Output settings are saved too, but
+// changing them doesn't mark a plant unsaved (they're shared by every plant).
+function fileState(file) { return stable({ overrides: file.overrides ?? {}, view: { ...viewDefaults(), ...pick(flatSettings(file.settings), VIEW_KEYS) } }); }
+function browserState(key) {
+  return stable({
+    overrides: S.overrides[key] ?? {},
+    view: key === plantKey() ? pick(S, VIEW_KEYS) : { ...viewDefaults(), ...S.views[key] },
+  });
+}
+function unsaved() { return isSnapshot() && browserState(plantKey()) !== S.snapSaved[plantKey()]; }
+
+// Opens a plant file read by the server ({ path, name, data, engine }). A file you haven't
+// edited since it was last opened (or that's new to this browser) shows what's in it; one
+// with unsaved edits keeps them, so a page reload or an engine reload never loses work.
+async function openFile(file) {
+  const key = `${MINE}/${file.path}`;
+  const same = key === plantKey();
+  if (!same && S.library != null) S.views[plantKey()] = pick(S, VIEW_KEYS);
+  const out = await main.call('open', { name: file.name, data: file.data });
+  opened = { path: file.path, name: file.name, saved: file.data.saved, engine: file.data.engine, engineNow: file.engine, ...out };
+  S.library = MINE;
+  S.plant = file.name;
+  S.file = file.path;
+  // Plants converted from My plants.pla were first kept by name ("plants//fleabane").
+  const legacy = `${MINE}/${file.name}`;
+  if (S.snapSaved[key] === undefined && S.snapSaved[legacy] !== undefined) {
+    for (const store of [S.overrides, S.views, S.snapSaved]) { if (legacy in store) store[key] = store[legacy]; delete store[legacy]; }
+  }
+  const fresh = fileState(opened);
+  const keepEdits = S.snapSaved[key] !== undefined && browserState(key) !== S.snapSaved[key];
+  if (!keepEdits) {
+    S.overrides[key] = structuredClone(opened.overrides);
+    S.views[key] = { ...viewDefaults(), ...pick(flatSettings(opened.settings), VIEW_KEYS) };
+    S.snapSaved[key] = fresh;
+  }
+  Object.assign(S, { ...viewDefaults(), ...structuredClone(S.views[key]) });
+  if (!keepEdits && !same) Object.assign(S, pick(flatSettings(opened.settings), OUTPUT_KEYS));
+  if (!same) baseValues = null;
+  save();
+  syncControls();
+  fillPlantList();
+  if (!same) await loadPlantInfo();
+  if (!keepEdits) giveIcon();
+}
+
+// After the engine reloads (it forgets the file), or at start: read the open file again.
+async function reopen() {
+  try {
+    await openFile(await post('/lab/plant/read', { path: S.file }));
+  } catch (error) {
+    const lost = S.plant;
+    const first = groups[0];
+    switchPlant(first.library, first.plants[0], { load: false });
+    say(`Couldn't open ${lost}: ${error.message}`, true);
+    setStatus(`Couldn't open ${lost}`);
+  }
+}
+
+async function openDialog() {
+  try {
+    const file = await post('/lab/plant/open', {});
+    if (file.cancelled) return;
+    await openFile(file);
+    say(`Opened ${file.path}.`);
+  } catch (error) {
+    setStatus(`Couldn't open it: ${error.message}`);
+    say(`Couldn't open it: ${error.message}`, true);
+  }
+}
+
+// The plant list: the PlantStudio plants, and the open file (if one is) at the top.
+function fillPlantList() {
+  const select = $('plant');
+  const file = isSnapshot() ? [h('optgroup', { label: 'Open file' }, h('option', { value: JSON.stringify([MINE, S.file]), title: S.file }, S.plant))] : [];
+  select.replaceChildren(...file, ...groups.map((group) => h('optgroup', { label: group.label ?? group.library },
+    ...group.plants.map((name) => h('option', { value: JSON.stringify([group.library, name]) }, name)))));
+  select.value = JSON.stringify(isSnapshot() ? [MINE, S.file] : [S.library, S.plant]);
+}
+
+// Each plant keeps its own view: the one you're leaving is put away, the one you're opening
+// comes back (or the defaults, the first time).
+function switchPlant(library, plant, { load = true } = {}) {
+  if (S.library != null) S.views[plantKey()] = pick(S, VIEW_KEYS);
+  S.library = library;
+  S.plant = plant;
+  S.file = null;
+  opened = null;
+  Object.assign(S, { ...viewDefaults(), ...structuredClone(S.views[plantKey()] ?? {}) });
+  baseValues = null;
+  save();
+  syncControls();
+  fillPlantList();
+  if (load) loadPlantInfo();
+}
+
+// The toolbar and the parts list show the settings; the tabs redraw from S on their own.
+function syncControls() {
+  $('draw').value = S.draw;
+  $('smooth').checked = S.smooth;
+  $('shapes').value = S.shapes;
+  $('highlightOn').checked = S.highlightOn;
+  $('highlight').value = S.highlight;
+  $('highlight').disabled = !S.highlightOn;
+  $('paintOrder').value = S.paintOrder;
+  $('videoFormat').value = S.videoFormat;
+  if (typeof buildPartsPanel === 'function' && $('partsPanel').childElementCount) buildPartsPanel();
+}
+
+function markUnsaved() {
+  const mark = $('plantState');
+  if (!mark) return;
+  const n = Object.keys(S.overrides[plantKey()] ?? {}).length;
+  mark.textContent = isSnapshot() ? (unsaved() ? '● unsaved' : '') : n ? `● ${n} change${n === 1 ? '' : 's'}, not saved` : '';
+  mark.title = isSnapshot() ? `Different from ${S.file}. Save on the Changes tab, or ⌘S.` : 'Save it as one of your plants (Changes tab, or ⌘S) to keep it.';
+}
+
 // The last message stays put while the panel redraws (it does after a save reloads the engine).
 let saveMessage = { text: '', bad: false };
 function say(text, bad = false) {
@@ -1423,121 +1575,102 @@ function say(text, bad = false) {
   if (note) { note.textContent = text; note.className = bad ? 'removed' : 'muted'; }
 }
 
-function saveControls(changed) {
-  const note = h('p', { class: saveMessage.bad ? 'removed' : 'muted', id: 'saveNote' }, saveMessage.text);
-  const file = h('input', { type: 'file', accept: '.pla', hidden: true, onchange: (e) => { loadPla(e.target.files[0], say); e.target.value = ''; } });
-  return h('div', {},
-    h('p', { class: 'muted' }, 'Knob changes are kept in this browser until you reset them. To keep them anywhere else:'),
-    h('div', { class: 'field-row save-row' },
-      h('button', { disabled: !changed || !root, title: root ? `Write the changed values into data/${S.library}.pla; git shows exactly what changed` : 'Needs the lab server', onclick: () => saveIntoData(say) }, `Save into data/${S.library}.pla`),
-      h('button', { disabled: !changed, title: 'This plant with your changes, as a .pla you can open in PlantStudio', onclick: () => downloadPla(say) }, 'Download .pla'),
-      h('button', { title: 'Turn the differences between a .pla and this plant into knob changes', onclick: () => file.click() }, 'Load from .pla…'),
-      file),
-    saveAsControls(),
-    note);
+const tilde = (path) => (root && path?.startsWith(`${root}/`) ? path.slice(root.length + 1) : path);
+
+function saveControls() {
+  const box = h('fieldset', { class: 'save-as' }, h('legend', {}, 'Save'));
+  const needs = root ? '' : 'Needs the lab server';
+  const saveAsButton = h('button', { disabled: !root, title: needs || 'Choose a name and a place (plants/ to start with)', onclick: () => saveAs() }, 'Save as…');
+  const openButton = h('button', { disabled: !root, title: needs || 'Open one of your plant files', onclick: openDialog }, 'Open…');
+  if (isSnapshot() && opened) {
+    box.append(
+      h('p', { class: 'muted' }, `${tilde(S.file)}${unsaved() ? ' · has unsaved changes' : ' · saved'}. Saving keeps the plant, its view, parts, age and output settings, and gives the file a picture of the plant as its icon.`),
+      h('div', { class: 'field-row save-row' },
+        h('button', { disabled: !root, onclick: () => saveTo(S.file) }, `Save "${S.plant}"`), h('span', { class: 'muted' }, '⌘S'), saveAsButton, openButton));
+    const notes = [];
+    if (opened.unknown?.length) notes.push(`Its file has values this engine doesn't know (${opened.unknown.join(', ')}); they were left out, and saving drops them.`);
+    const then = opened.engine, now = opened.engineNow;
+    if (then?.commit && now?.commit && (then.commit !== now.commit || then.modified || now.modified)) {
+      const describe = (e) => `${e.commit}${e.modified ? ' with uncommitted edits' : ''}`;
+      notes.push(`Saved with the engine at ${describe(then)}; it's at ${describe(now)} now, so it may grow or draw differently.`);
+    }
+    for (const text of notes) box.append(h('p', { class: 'muted' }, text));
+  } else {
+    box.append(h('p', { class: 'muted' }, `${S.plant} is an original PlantStudio plant. Save it, with your changes and how it's shown, as a plant file of your own:`),
+      h('div', { class: 'field-row save-row' }, saveAsButton, h('span', { class: 'muted' }, '⌘S'), openButton));
+  }
+  box.append(h('p', { class: saveMessage.bad ? 'removed' : 'muted', id: 'saveNote' }, saveMessage.text));
+  return box;
 }
 
-// "Save as": the plant with your changes, under a name you choose, in a .pla of your own
-// in data/. The same name replaces that plant in the file; a new name adds one.
-const BUNDLED = ['Wildflowers', 'Garden flowers', 'Garden plants', 'Bushes and shrubs', 'Grassy plants', 'New version 2 plants', 'Strange breeder plants'];
-function saveAsControls() {
-  const own = groups.filter((g) => !BUNDLED.includes(g.library));
-  const name = h('input', { type: 'text', value: S.plant ?? '', 'aria-label': 'Plant name', class: 'save-name' });
-  const fileName = h('input', { type: 'text', value: S.saveFile, list: 'ownLibraries', 'aria-label': 'File name', class: 'save-file' });
-  const hint = h('span', { class: 'muted' });
-  const explain = () => {
-    const library = own.find((g) => g.library === fileName.value.trim().replace(/\.pla$/i, ''));
-    const n = name.value.trim();
-    hint.textContent = BUNDLED.includes(fileName.value.trim()) ? 'That\'s a bundled library; pick another name.'
-      : !library ? 'New file.'
-      : library.plants.includes(n) ? `Replaces "${n}" in this file.` : `Adds "${n}" to this file (${library.plants.length} plant${library.plants.length === 1 ? '' : 's'} so far).`;
-  };
-  name.addEventListener('input', explain);
-  fileName.addEventListener('input', explain);
-  explain();
-  return h('fieldset', { class: 'save-as' }, h('legend', {}, 'Save as a new plant'),
-    h('div', { class: 'field-row save-row' },
-      h('label', {}, 'Name ', name),
-      h('label', {}, 'in data/', fileName, '.pla'),
-      h('datalist', { id: 'ownLibraries' }, ...own.map((g) => h('option', { value: g.library }))),
-      h('button', { disabled: !root, title: root ? 'Write this plant, with your changes, into that file' : 'Needs the lab server', onclick: () => saveAs(name.value, fileName.value) }, 'Save')),
-    hint);
-}
-
-async function saveAs(name, fileName) {
-  name = name.trim();
-  fileName = fileName.trim().replace(/\.pla$/i, '');
-  if (!name || !fileName) { say('Give the plant and the file a name.', true); return; }
+async function saveAs() {
   try {
-    const out = await main.call('export', { library: S.library, plant: S.plant, overrides: { ...overrides() }, name });
-    const response = await fetch('/lab/save-as', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: fileName, name, block: out.block, whole: out.file }) });
-    if (!response.ok) throw new Error(await response.text());
-    const result = await response.json();
-    S.saveFile = result.library;
-    // Show the saved plant: the file watcher reloads the engine, which lists the new file.
-    S.library = result.library;
-    S.plant = result.name;
-    save();
-    say(`Saved "${result.name}" into ${result.file} (${result.action}).${out.skipped.length ? ` Changes to 3D objects weren't included.` : ''} Your changes to the original are still here if you switch back.`);
+    const where = await post('/lab/plant/save-as', { name: isSnapshot() ? `${S.plant} 2` : S.plant, near: S.file });
+    if (!where.cancelled) await saveTo(where.path);
   } catch (error) {
     say(`Couldn't save: ${error.message}`, true);
   }
 }
 
-async function saveIntoData(say) {
-  const changes = { ...overrides() };
+// The plant as it's shown, square, for the file's icon.
+async function thumbnail() {
+  const job = buildJob();
+  job.width = job.height = 512;
+  const message = await main.call('render', job);
+  if (message.type !== 'frame') return null;
+  const canvas = document.createElement('canvas');
+  showFrame(canvas, message);
+  const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'));
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+// A file opened without an icon (made before icons, or copied without it) gets one, of
+// the plant as the file has it.
+async function giveIcon() {
+  if (!isSnapshot() || !root) return;
+  const path = S.file;
   try {
-    const out = await main.call('export', { library: S.library, plant: S.plant, overrides: changes });
-    if (!Object.keys(out.lines).length) { say('Nothing to save: 3D object changes can\'t be written from the lab.', true); return; }
-    if (!confirm(`Write ${Object.keys(out.lines).length} changed value(s) into ${S.plant} in data/${S.library}.pla?\n\nUndo with: git checkout -- "data/${S.library}.pla"`)) return;
-    const response = await fetch('/lab/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ library: S.library, plant: S.plant, lines: out.lines }) });
-    if (!response.ok) throw new Error(await response.text());
-    const result = await response.json();
-    // The file now holds these values, so they're no longer changes. The server's file
-    // watcher reloads the engine, which reads the new values as the plant's own.
-    for (const id of Object.keys(out.lines)) delete overrides()[id];
+    const { had } = await post('/lab/plant/icon', { path });
+    if (had || path !== S.file || unsaved()) return;
+    await post('/lab/plant/icon', { path, thumbnail: await thumbnail() });
+  } catch { /* an icon is a nicety */ }
+}
+
+async function saveTo(path) {
+  try {
+    const out = await main.call('snapshot', { library: S.library, plant: S.plant, overrides: { ...overrides() } });
+    const settings = pick(S, SETTING_KEYS);
+    const data = { format: 1, source: out.source, plant: out.values, ...groupSettings(settings) };
+    const result = await post('/lab/plant/save', { path, data, thumbnail: await thumbnail().catch(() => null) });
+    const from = plantKey(), to = `${MINE}/${result.path}`;
+    // What's on screen is now that file. The original PlantStudio plant goes back to how it
+    // came (its changes are in your file).
+    if (from !== to) {
+      S.overrides[to] = structuredClone(overrides());
+      S.views[to] = pick(S, VIEW_KEYS);
+      if (!isSnapshot()) delete S.overrides[from];
+    }
+    S.snapSaved[to] = null; // openFile takes the file as saved, then marks it so
+    await openFile({ path: result.path, name: result.name, data: { ...data, saved: new Date().toISOString(), engine: result.engine }, engine: result.engine });
+    S.snapSaved[to] = browserState(to);
     save();
-    updateChangedMarks();
+    say(`${result.created ? 'Saved' : 'Updated'} ${tilde(result.path)}.`);
     renderPanel();
-    say(`Saved into ${result.file}: ${result.replaced} line(s) changed${result.added ? `, ${result.added} added` : ''}${result.removed ? `, ${result.removed} removed` : ''}. See it with git diff data.`);
   } catch (error) {
     say(`Couldn't save: ${error.message}`, true);
   }
 }
 
-async function downloadPla(say) {
-  try {
-    const out = await main.call('export', { library: S.library, plant: S.plant, overrides: { ...overrides() } });
-    const bytes = Uint8Array.from(out.file, (c) => c.charCodeAt(0) & 0xff); // windows-1252, as PlantStudio reads it
-    const link = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })), download: `${S.plant}.pla` });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    say(`Downloaded ${S.plant}.pla${out.skipped.length ? ` (without ${out.skipped.length} change(s) to 3D objects)` : ''}.`);
-  } catch (error) {
-    say(`Couldn't make the file: ${error.message}`, true);
-  }
-}
-
-async function loadPla(blob, say) {
-  if (!blob) return;
-  try {
-    const text = new TextDecoder('windows-1252').decode(await blob.arrayBuffer());
-    const out = await main.call('diff', { library: S.library, plant: S.plant, text });
-    const n = Object.keys(out.overrides).length;
-    if (Object.keys(overrides()).length && !confirm(`Replace your ${Object.keys(overrides()).length} change(s) to ${S.plant} with the ${n} from ${blob.name}?`)) return;
-    S.overrides[plantKey()] = out.overrides;
-    save();
-    requestRender();
-    updateChangedMarks();
-    syncAge();
-    renderPanel();
-    const from = out.sameName ? out.name : `"${out.name}" (the file has no plant called ${S.plant}, so its ${out.count > 1 ? 'first' : 'only'} plant)`;
-    const objects = out.objects.length ? ` Its 3D objects differ too (${out.objects.join(', ')}), which the lab can't change; save the file into data/ to see it whole.` : '';
-    say(`Loaded ${from} from ${blob.name}: ${n} value(s) differ from this plant.${objects}`);
-  } catch (error) {
-    say(`Couldn't load ${blob.name}: ${error.message}`, true);
-  }
-}
+document.addEventListener('keydown', (event) => {
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
+  event.preventDefault();
+  if (isSnapshot()) saveTo(S.file);
+  else saveAs();
+});
+$('openPlant').addEventListener('click', openDialog);
 
 // ------------------------------------------------------------------ problems
 
