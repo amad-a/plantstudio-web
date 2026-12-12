@@ -36,6 +36,15 @@ export const Mode = {
   ReproductiveBiomassThatCanBeRemoved: 14, RemoveReproductiveBiomass: 15,
 };
 
+// Gradient colours aren't in the original or in .pla files: the plant lab sets them as
+// faceColorGradient (and so on) next to the colour they belong to. Undefined means none.
+const NO_FADE = {};
+function fadeOf(params, alternate = false) {
+  return alternate
+    ? { face: params.alternateFaceColorGradient, back: params.alternateBackfaceColorGradient }
+    : { face: params.faceColorGradient, back: params.backfaceColorGradient };
+}
+
 class Part {
   plant = null;
   liveBiomass = 0;
@@ -138,11 +147,12 @@ class Part {
     return angle + (this.randomSwayIndex - 0.5) * this.plant.pGeneral.randomSway;
   }
 
-  draw3DObject(tdo, scale, faceColor, backfaceColor) {
+  // `fade` holds the colours the faces shade toward (see fadeOf); the lab sets them.
+  draw3DObject(tdo, scale, faceColor, backfaceColor, fade = NO_FADE) {
     if (!tdo) return;
     const turtle = this.plant.turtle;
     if (this.setColorsWithAmendment(true)) {
-      turtle.setForeColorBackColor(faceColor, backfaceColor);
+      turtle.setForeColorBackColor(faceColor, backfaceColor, fade.face, fade.back);
       turtle.setLineColor(darkerColor(faceColor));
     }
     turtle.setLineWidth(1);
@@ -411,7 +421,7 @@ export class Internode extends Part {
         turtle.rotateX(this.angleWithSway(params.xRotationBeforeDraw));
         turtle.rotateY(this.angleWithSway(params.yRotationBeforeDraw));
         turtle.rotateZ(this.angleWithSway(params.zRotationBeforeDraw));
-        this.draw3DObject(tdo, scale, params.faceColor, params.backfaceColor);
+        this.draw3DObject(tdo, scale, params.faceColor, params.backfaceColor, fadeOf(params));
         minZ = i === 1 ? tdo.zForSorting : Math.min(minZ, tdo.zForSorting);
       }
       turtle.pop();
@@ -527,10 +537,10 @@ export class Leaf extends Part {
       const turns = new TurnSharer(params.repetitions);
       for (let i = 0; i < params.repetitions; i++) {
         turtle.rotateY(turns.next());
-        this.draw3DObject(object3D, scale, params.faceColor, params.backfaceColor);
+        this.draw3DObject(object3D, scale, params.faceColor, params.backfaceColor, fadeOf(params));
       }
     } else {
-      this.draw3DObject(object3D, scale, params.faceColor, params.backfaceColor);
+      this.draw3DObject(object3D, scale, params.faceColor, params.backfaceColor, fadeOf(params));
     }
     turtle.pop();
   }
@@ -543,7 +553,7 @@ export class Leaf extends Part {
     turtle.rotateY(this.angleWithSway(params.yRotationBeforeDraw));
     turtle.rotateZ(this.angleWithSway(params.zRotationBeforeDraw));
     turtle.rotateZ(-64);
-    this.draw3DObject(params.object3D, scale, params.faceColor, params.backfaceColor);
+    this.draw3DObject(params.object3D, scale, params.faceColor, params.backfaceColor, fadeOf(params));
   }
 
   drawCompoundLeafPinnate() {
@@ -897,7 +907,7 @@ export class Meristem extends Part {
         turtle.rotateX(this.angleWithSway(params.xRotationBeforeDraw));
         turtle.rotateY(this.angleWithSway(params.yRotationBeforeDraw));
         turtle.rotateZ(this.angleWithSway(params.zRotationBeforeDraw));
-        this.draw3DObject(tdo, scale, params.faceColor, params.backfaceColor);
+        this.draw3DObject(tdo, scale, params.faceColor, params.backfaceColor, fadeOf(params));
         minZ = i === 1 ? tdo.zForSorting : Math.min(minZ, tdo.zForSorting);
       }
       turtle.pop();
@@ -1121,7 +1131,7 @@ export class Inflorescence extends Part {
       turtle.rotateY(-64);
       turtle.rotateX(64);
       turtle.rotateX(params.pullBackAngle);
-      this.draw3DObject(params.object3D, scale, params.faceColor, params.backfaceColor);
+      this.draw3DObject(params.object3D, scale, params.faceColor, params.backfaceColor, fadeOf(params));
       turtle.pop();
     };
     if (params.radiallyArranged && params.repetitions > 0) {
@@ -1325,26 +1335,26 @@ export class FlowerFruit extends Part {
     const p = this.params;
     if (this.stage === FLOWER_BUD) {
       if (p.budDrawingOption === DRAW_NO_BUD) return;
-      if (p.budDrawingOption === DRAW_SINGLE_TDO_BUD) this.drawSingle(p.tdoParams[BUD], p.tdoParams[BUD].faceColor, p.tdoParams[BUD].backfaceColor);
+      if (p.budDrawingOption === DRAW_SINGLE_TDO_BUD) this.drawSingle(p.tdoParams[BUD], p.tdoParams[BUD].faceColor, p.tdoParams[BUD].backfaceColor, fadeOf(p.tdoParams[BUD]));
       else if (p.budDrawingOption === DRAW_OPENING_FLOWER) this.drawFlower(true);
     } else if (this.stage === OPEN_FLOWER) {
       this.drawFlower(false);
     } else {
       const params = this.plant.pFruit.tdoParams;
-      if (this.stage === UNRIPE_FRUIT) this.drawSingle(params, params.alternateFaceColor, params.alternateBackfaceColor);
-      else this.drawSingle(params, params.faceColor, params.backfaceColor);
+      if (this.stage === UNRIPE_FRUIT) this.drawSingle(params, params.alternateFaceColor, params.alternateBackfaceColor, fadeOf(params, true));
+      else this.drawSingle(params, params.faceColor, params.backfaceColor, fadeOf(params));
     }
     this.hasBeenDrawn = true;
     turtle.pop();
   }
 
-  drawSingle(params, faceColor, backfaceColor) {
+  drawSingle(params, faceColor, backfaceColor, fade) {
     const turtle = this.plant.turtle;
     const scale = (params.scaleAtFullSize / 100) * this.propFullSize;
     turtle.rotateX(this.angleWithSway(params.xRotationBeforeDraw));
     turtle.rotateY(this.angleWithSway(params.yRotationBeforeDraw));
     turtle.rotateZ(this.angleWithSway(params.zRotationBeforeDraw));
-    this.drawCircleOfTdos(params.object3D, faceColor, backfaceColor, params.pullBackAngle, scale, params.repetitions, params.radiallyArranged, false);
+    this.drawCircleOfTdos(params.object3D, faceColor, backfaceColor, params.pullBackAngle, scale, params.repetitions, params.radiallyArranged, false, fade);
   }
 
   drawFlower(asOpening) {
@@ -1362,7 +1372,7 @@ export class FlowerFruit extends Part {
       turtle.rotateX(this.angleWithSway(params.xRotationBeforeDraw));
       turtle.rotateY(this.angleWithSway(params.yRotationBeforeDraw));
       turtle.rotateZ(this.angleWithSway(params.zRotationBeforeDraw));
-      this.drawCircleOfTdos(params.object3D, params.faceColor, params.backfaceColor, angle, scale, params.repetitions, params.radiallyArranged, true);
+      this.drawCircleOfTdos(params.object3D, params.faceColor, params.backfaceColor, angle, scale, params.repetitions, params.radiallyArranged, true, fadeOf(params));
       turtle.pop();
     }
   }
@@ -1391,7 +1401,7 @@ export class FlowerFruit extends Part {
         turtle.rotateX(this.angleWithSway(params.xRotationBeforeDraw));
         turtle.rotateY(this.angleWithSway(params.yRotationBeforeDraw));
         turtle.rotateZ(this.angleWithSway(params.zRotationBeforeDraw));
-        this.drawCircleOfTdos(params.object3D, params.faceColor, params.backfaceColor, 0, scale, params.repetitions, params.radiallyArranged, true);
+        this.drawCircleOfTdos(params.object3D, params.faceColor, params.backfaceColor, 0, scale, params.repetitions, params.radiallyArranged, true, fadeOf(params));
         turtle.pop();
         turtle.rotateX(turns.next());
       }
@@ -1399,7 +1409,7 @@ export class FlowerFruit extends Part {
     turtle.pop();
   }
 
-  drawCircleOfTdos(tdo, faceColor, backfaceColor, pullBackAngle, scale, numParts, partsArranged, open) {
+  drawCircleOfTdos(tdo, faceColor, backfaceColor, pullBackAngle, scale, numParts, partsArranged, open, fade) {
     if (scale <= 0) return;
     const turtle = this.plant.turtle;
     turtle.push();
@@ -1413,7 +1423,7 @@ export class FlowerFruit extends Part {
         if (open) turtle.rotateY(32);
         turtle.rotateX(pullBackAngle);
         if (tdo) {
-          this.draw3DObject(tdo, scale, faceColor, backfaceColor);
+          this.draw3DObject(tdo, scale, faceColor, backfaceColor, fade);
           minZ = i === 1 ? tdo.zForSorting : Math.min(minZ, tdo.zForSorting);
         }
         turtle.pop();
@@ -1422,7 +1432,7 @@ export class FlowerFruit extends Part {
     } else {
       turtle.push();
       turtle.rotateZ(this.stage === UNRIPE_FRUIT || this.stage === RIPE_FRUIT ? -64 : -pullBackAngle);
-      if (tdo) this.draw3DObject(tdo, scale, faceColor, backfaceColor);
+      if (tdo) this.draw3DObject(tdo, scale, faceColor, backfaceColor, fade);
       turtle.pop();
     }
     turtle.pop();

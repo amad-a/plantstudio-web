@@ -146,9 +146,12 @@ export class Turtle {
   rotateY(angle) { this.matrix.rotateY(angle); }
   rotateZ(angle) { this.matrix.rotateZ(angle); }
 
-  setForeColorBackColor(front, back) {
+  // frontTo/backTo: optional colours the faces shade toward, top to bottom (lab only).
+  setForeColorBackColor(front, back, frontTo, backTo) {
     this.surface.foreColor = front;
     this.surface.backColor = back;
+    this.surface.foreGradient = frontTo;
+    this.surface.backGradient = backTo;
   }
 
   setLineColor(color) { this.surface.lineColor = color; }

@@ -322,3 +322,4 @@ details.parts summary { cursor: pointer; }
 #rec.on { color: #c00000; font-weight: bold; }
 .rec-note { font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rec-note button.reveal { min-width: 0; padding: 0 6px; min-height: 18px; font-size: 11px; }
+.knob .control .fade { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; white-space: nowrap; }

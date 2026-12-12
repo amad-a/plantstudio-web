@@ -129,10 +129,15 @@ export class Raster {
     return spans;
   }
 
-  fillTriangle(ax, ay, bx, by, cx, cy, color) {
-    const value = opaque(color);
-    const top = Math.max(0, Math.min(ay, by, cy));
-    const bottom = Math.min(this.height - 1, Math.max(ay, by, cy));
+  // Shades from `color` at the triangle's top vertex to `amount` (0..1) of the way toward
+  // `toward` (black unless given) at its bottom, measured on the whole triangle (not the
+  // clipped rows) so zoom doesn't change it. 0, the default, is the original flat fill.
+  fillTriangle(ax, ay, bx, by, cx, cy, color, amount = 0, toward = 0) {
+    const base = opaque(color), target = opaque(toward);
+    const yMin = Math.min(ay, by, cy), yMax = Math.max(ay, by, cy);
+    const height = yMax - yMin || 1;
+    const top = Math.max(0, yMin);
+    const bottom = Math.min(this.height - 1, yMax);
     for (let y = top; y <= bottom; y++) {
       let left = Infinity, right = -Infinity;
       const edge = (x0, y0, x1, y1) => {
@@ -149,9 +154,19 @@ export class Raster {
       edge(ax, ay, bx, by);
       edge(bx, by, cx, cy);
       edge(cx, cy, ax, ay);
-      if (left <= right) this.span(y, Math.ceil(left), Math.floor(right), value);
+      const t = (y - yMin) / height;
+      if (left <= right) this.span(y, Math.ceil(left), Math.floor(right), amount ? mixColors(base, target, amount * t) : base);
     }
   }
+}
+
+// Mixes two ABGR values channel by channel: 0 gives `a`, 1 gives `b`. Alpha stays opaque.
+function mixColors(a, b, t) {
+  const channel = (shift) => {
+    const from = (a >>> shift) & 255, to = (b >>> shift) & 255;
+    return Math.round(from + (to - from) * t) << shift;
+  };
+  return (0xff000000 | channel(16) | channel(8) | channel(0)) >>> 0;
 }
 
 // Liang-Barsky, rounded back to whole pixels.
@@ -177,6 +192,7 @@ function clipLine(x0, y0, x1, y1, minX, minY, maxX, maxY) {
 
 export class RasterSurface {
   foreColor = 0; backColor = 0; lineColor = 0; lineWidth = 1;
+  foreGradient = undefined; backGradient = undefined; // lab only: colours the faces shade toward
 
   constructor(raster) {
     this.raster = raster;
@@ -203,10 +219,17 @@ export class RasterSurface {
     return line;
   }
 
+  drawRectangle(a, b, c, d, partID) {
+    const rect = {
+
+    }
+  }
+
   drawTriangle(a, b, c, partID) {
     const triangle = {
       isLine: false, points: [a, b, c], partID, tdo: null,
       foreColor: this.foreColor, backColor: this.backColor,
+      foreGradient: this.foreGradient, backGradient: this.backGradient,
       backFacing: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0,
       zForSorting: Math.min(a[2], b[2], c[2]),
     };
@@ -246,14 +269,23 @@ export class RasterSurface {
     const cx = round(p[2][0]), cy = round(p[2][1]);
     const color = item.backFacing ? item.backColor : item.foreColor;
     const options = this.options;
+    // Gradients aren't in the original. A face with its own gradient colour (set in the
+    // lab's Colors tab) shades all the way to it; any other face shades fillGradient (0..1)
+    // of the way to black. In wire frames and boxes, fillGradient > 0 also fills the faces.
+    const toward = item.backFacing ? item.backGradient : item.foreGradient;
+    const fill = (amount) => (toward == null
+      ? raster.fillTriangle(ax, ay, bx, by, cx, cy, color, amount)
+      : raster.fillTriangle(ax, ay, bx, by, cx, cy, color, 1, toward));
+    const gradient = options.fillGradient ?? 0;
     if (options.wireFrame) {
+      if (gradient > 0) fill(gradient);
       // outlineWidth isn't in the original (its outlines are always 1 pixel); the video
       // tool sets it to thicken boxes and wire frames.
       const width = options.outlineWidth ?? 1;
       edges(raster, p, at, color, width);
       return;
     }
-    raster.fillTriangle(ax, ay, bx, by, cx, cy, color);
+    fill(gradient);
     const edge = options.drawLines && options.lineContrastIndex > 0 ? darkerColor(color, 10 * options.lineContrastIndex) : color;
     edges(raster, p, at, edge, 1);
   }

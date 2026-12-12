@@ -123,6 +123,13 @@ Limits on accuracy:
 - OBJ export, the wizard and the breeder are ported from the Pascal and have behavior tests,
   but no reference run behind them, and OBJ files haven't been opened in a 3D program.
 
+## Explainers
+
+`how-plants-grow.html` walks through growth, and `rendering.html` follows one picture from the
+plant's part tree to pixels: placement, the turtle as camera, the walk, the (absent)
+projection, depth sorting, rasterizing and picking, several plants, and OBJ export. Both draw
+every example live with the engine and read their code excerpts from `src/`.
+
 ## Plant lab
 
 `plant-lab.html` is a page for learning the engine by changing it. Keep it open beside your

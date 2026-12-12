@@ -28,7 +28,7 @@ const SOURCE_FILES = ['src/model/plant.js', 'src/model/parts.js', 'src/model/tur
 
 const DEFAULTS = {
   library: null, plant: null, age: null,
-  draw: 'solids', lineWidth: 1, bg: '#ffffff', rotation: { x: 0, y: 0, z: 0 }, zoom: 1, pan: { x: 0, y: 0 }, fit: 'age', size: '640x480',
+  draw: 'solids', lineWidth: 1, gradient: 0, bg: '#ffffff', rotation: { x: 0, y: 0, z: 0 }, zoom: 1, pan: { x: 0, y: 0 }, fit: 'age', size: '640x480',
   overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24, paintOrder: 'engine', paintSeconds: 6, spinSpeed: 45, shapes: 'all', highlight: '#ff0000', highlightOn: true, pngScale: 1, saveFile: 'My plants', smooth: false, hiddenParts: [], videoFormat: 'prores', videoHold: 2,
   overrides: {}, tab: 'pipeline', editor: 'vscode', compare: false, timeout: 10,
 };
@@ -36,6 +36,11 @@ const STORE = 'plantLab.v1';
 let S = (() => {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) ?? '{}');
+    // Fade colours used to be kept apart in saved.gradients; they're knob changes now.
+    for (const [key, fades] of Object.entries(saved.gradients ?? {})) {
+      for (const [id, value] of Object.entries(fades)) ((saved.overrides ??= {})[key] ??= {})[`${id}Gradient`] ??= value;
+    }
+    delete saved.gradients;
     return { ...structuredClone(DEFAULTS), ...saved, rotation: { ...DEFAULTS.rotation, ...saved.rotation }, pan: { ...DEFAULTS.pan, ...saved.pan }, overgrowth: { ...DEFAULTS.overgrowth, ...saved.overgrowth } };
   } catch {
     return structuredClone(DEFAULTS);
@@ -51,6 +56,10 @@ function save() {
 
 const plantKey = () => `${S.library}/${S.plant}`;
 const overrides = () => (S.overrides[plantKey()] ??= {});
+// Gradient colours per face colour knob ({ field id: TColor }), kept apart from the
+// overrides because they aren't plant parameters and never go into a .pla file.
+// A face colour's fade colour field (plant.js FADE_FIELDS), if it has one.
+const fadeFieldOf = (field) => fieldById.get(`${field.id}Gradient`);
 
 // ------------------------------------------------------------------ page state
 
@@ -285,7 +294,7 @@ function buildJob() {
   return {
     library: S.library, plant: S.plant, overrides: { ...overrides() },
     age: Math.min(S.age ?? maturity(), lastDay()),
-    overgrowth: { ...S.overgrowth }, draw: S.draw, lineWidth: S.lineWidth,
+    overgrowth: { ...S.overgrowth }, draw: S.draw, lineWidth: S.lineWidth, gradient: S.gradient,
     rotation: { ...S.rotation }, width, height, fit: S.fit, zoom: S.zoom, pan: { ...S.pan }, bg: S.bg, shapes: S.shapes, smooth: S.smooth, hidden: [...S.hiddenParts],
   };
 }
@@ -1079,6 +1088,27 @@ function numberControl({ value, low, high, integer, onChange }) {
   return [range, number];
 }
 
+// "Fade to": a second colour the face shades toward, top to bottom (RasterSurface.paint).
+// It's a parameter of its own (null: no fade), saved in the .pla like the colour.
+function fadeControl(fade, value) {
+  const id = `fade-${fade.id}`;
+  const current = fade.id in overrides() ? overrides()[fade.id] : baseValues?.[fade.id] ?? null;
+  const picker = h('input', {
+    type: 'color', value: toHex(current ?? ((value >> 1) & 0x7f7f7f)), disabled: current == null,
+    title: 'The colour at the bottom of each face',
+    oninput: (e) => setOverride(fade, fromHex(e.target.value)),
+  });
+  const box = h('input', {
+    type: 'checkbox', id, checked: current != null,
+    onchange: (e) => {
+      picker.disabled = !e.target.checked;
+      setOverride(fade, e.target.checked ? fromHex(picker.value) : null);
+    },
+  });
+  return h('span', { class: 'fade', title: `Shade each face from this colour at its top to a second colour at its bottom.\nSaved in the .pla as [${fade.id}] (not in the original PlantStudio).` },
+    box, h('label', { for: id }, 'fade to'), picker);
+}
+
 function paramKnob(field) {
   const base = baseValues?.[field.id];
   const value = overrides()[field.id] ?? base;
@@ -1093,9 +1123,11 @@ function paramKnob(field) {
   } else if (field.type === 'tdo') {
     control.append(h('span', { class: 'readonly' }, `3D object "${base}" (edit shapes in the main app's 3D Object Editor)`));
   } else if (field.type === 'color') {
-    control.append(h('input', { type: 'color', value: toHex(value), oninput: (e) => set(fromHex(e.target.value)) }), h('span', { class: 'mono muted' }, `0x${value.toString(16).padStart(6, '0').toUpperCase()}`));
-    control.lastChild.title = 'TColor: 0x00BBGGRR';
-    control.firstChild.addEventListener('input', (e) => { control.lastChild.textContent = `0x${fromHex(e.target.value).toString(16).padStart(6, '0').toUpperCase()}`; });
+    // Hold the hex label itself: the fade controls come after it, so it isn't lastChild.
+    const code = h('span', { class: 'mono muted', title: 'TColor: 0x00BBGGRR' }, `0x${value.toString(16).padStart(6, '0').toUpperCase()}`);
+    const showCode = (hex) => { code.textContent = `0x${fromHex(hex).toString(16).padStart(6, '0').toUpperCase()}`; };
+    control.append(h('input', { type: 'color', value: toHex(value), oninput: (e) => { showCode(e.target.value); set(fromHex(e.target.value)); } }), code);
+    if (fadeFieldOf(field)) control.append(fadeControl(fadeFieldOf(field), value));
   } else if (field.type === 'bool') {
     const id = `k-${field.id}`;
     control.append(h('input', { type: 'checkbox', id, checked: !!value, onchange: (e) => set(e.target.checked) }), h('label', { for: id }, value ? 'yes' : 'no'));
@@ -1193,6 +1225,11 @@ const LAB_KNOBS = {
     get: () => S.lineWidth, set: (v) => { S.lineWidth = Math.max(1, v); },
     ref: { file: 'src/model/surface.js', find: 'options.outlineWidth', label: 'RasterSurface.paint' },
   },
+  gradient: {
+    name: 'Fill gradient', small: 'options.fillGradient, % darker at each triangle\'s bottom; 0 is flat (lab only)', type: 'number', low: 0, high: 90, integer: true,
+    get: () => S.gradient, set: (v) => { S.gradient = Math.min(90, Math.max(0, v)); },
+    ref: { file: 'src/model/surface.js', find: 'options.fillGradient', label: 'RasterSurface.paint' },
+  },
   bg: {
     name: 'Background', small: 'raster.clear(colour)', type: 'color',
     get: () => S.bg, set: (v) => { S.bg = v; },
@@ -1226,7 +1263,7 @@ const TOPIC_LAB_KNOBS = {
   age: ['overgrowthDays', 'overgrowthRate', 'overgrowthMode', 'fps'],
   growth: ['overgrowthRate', 'overgrowthMode'],
   angles: ['rotX', 'rotY', 'rotZ', 'spinSpeed'],
-  draw: ['paintSeconds', 'spinSpeed', 'pngScale', 'lineWidth', 'bg', 'zoom', 'fit', 'size', 'rotX', 'rotY', 'rotZ'],
+  draw: ['paintSeconds', 'spinSpeed', 'pngScale', 'lineWidth', 'gradient', 'bg', 'zoom', 'fit', 'size', 'rotX', 'rotY', 'rotZ'],
 };
 
 function labKnob(key) {
@@ -1283,7 +1320,7 @@ function renderPanel() {
       for (const key of labKeys) box.append(labKnob(key));
       for (const id of topic.featured ?? []) if (fieldById.has(id)) box.append(paramKnob(fieldById.get(id)));
       const featured = new Set(topic.featured ?? []);
-      const rest = fields.filter((f) => !featured.has(f.id) && !f.id.startsWith('kState')
+      const rest = fields.filter((f) => !featured.has(f.id) && !f.id.startsWith('kState') && !f.fade
         && (f.also.some((c) => topic.categories?.includes(c)) || topic.sections?.includes(f.section)));
       if (rest.length) {
         const list = h('div');
@@ -1325,7 +1362,7 @@ function changesPanel() {
   else {
     box.append(h('table', { class: 'changes-table' }, h('tbody', {}, ...mine.map(([id, value]) => {
       const field = fieldById.get(id);
-      const show = (v) => (field?.type === 'color' ? toHex(v) : field?.scurve ? `${v.x1} ${v.y1} ${v.x2} ${v.y2}` : String(v));
+      const show = (v) => (v == null ? 'none' : field?.type === 'color' ? toHex(v) : field?.scurve ? `${v.x1} ${v.y1} ${v.x2} ${v.y2}` : String(v));
       return h('tr', {},
         h('td', {}, field?.name ?? id, h('div', { class: 'mono muted' }, field ? pathText(field.path) : 'unknown parameter')),
         h('td', { class: 'num' }, baseValues && id in baseValues ? show(baseValues[id]) : '?', ' → ', h('b', {}, show(value))),
@@ -1462,7 +1499,7 @@ async function saveIntoData(say) {
     save();
     updateChangedMarks();
     renderPanel();
-    say(`Saved into ${result.file}: ${result.replaced} line(s) changed${result.added ? `, ${result.added} added` : ''}. See it with git diff data.`);
+    say(`Saved into ${result.file}: ${result.replaced} line(s) changed${result.added ? `, ${result.added} added` : ''}${result.removed ? `, ${result.removed} removed` : ''}. See it with git diff data.`);
   } catch (error) {
     say(`Couldn't save: ${error.message}`, true);
   }

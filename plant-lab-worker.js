@@ -54,7 +54,9 @@ async function init() {
     Object.assign(E, module);
   }
   installPartKinds();
-  FIELDS = E.PARAMS.filter((param) => param.type !== 'header');
+  // Fade colours (plant.js FADE_FIELDS) act like any other parameter; older engine code
+  // (Compare with last commit) may not have them.
+  FIELDS = [...E.PARAMS.filter((param) => param.type !== 'header'), ...(E.FADE_FIELDS ?? [])];
   BY_ID = new Map(FIELDS.map((param) => [param.id, param]));
   // The lab server lists every .pla in data/; without it, the bundled seven.
   try {
@@ -68,8 +70,8 @@ async function init() {
   }
   return {
     groups,
-    fields: FIELDS.map(({ id, name, type, path, unit, hint, lower, upper, also, section, scurve, def }) =>
-      ({ id, name, type, path, unit, hint, lower, upper, also: also ?? [], section, scurve: !!scurve, def })),
+    fields: FIELDS.map(({ id, name, type, path, unit, hint, lower, upper, also, section, scurve, def, fade, of }) =>
+      ({ id, name, type, path, unit, hint, lower, upper, also: also ?? [], section, scurve: !!scurve, def, fade: !!fade, of })),
   };
 }
 
@@ -92,6 +94,7 @@ async function findPlant(job) {
 }
 
 function plainValue(param, value) {
+  if (param.fade) return value ?? null; // null: no fade
   if (param.type === 'tdo') return value?.name ?? '';
   if (param.scurve) return { x1: value.x1, y1: value.y1, x2: value.x2, y2: value.y2 };
   return value;
@@ -120,6 +123,7 @@ async function exportPlant(job) {
     if (skipped.includes(id)) continue;
     const line = text.split('\r\n').find((row) => row.includes(`[${id}] =`) && !row.startsWith(' '));
     if (line) lines[id] = line;
+    else if (BY_ID.get(id)?.fade && job.overrides[id] == null) lines[id] = null; // fade turned off: drop its line
   }
   return { file: E.plantsToFile([plant], { x: 0, y: 0 }, 1), block: text, lines, skipped };
 }
@@ -268,7 +272,7 @@ function draw(state, job) {
   const frame = viewed(job.fit === 'last' ? fixedFrame(state, job) : frameFor(plant, job), job);
   const { raster, surface, turtle } = rasterFor(job.width, job.height);
   const background = hex(job.bg);
-  const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}) };
+  const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}), ...(job.gradient > 0 ? { fillGradient: job.gradient / 100 } : {}) };
   raster.smooth = !!job.smooth;
   let lines = 0, triangles = 0;
   const drawLine = surface.drawLine, drawTriangle = surface.drawTriangle;
@@ -448,7 +452,7 @@ async function paintShapes(job, id) {
   plant.xRotation = job.rotation.x; plant.yRotation = job.rotation.y; plant.zRotation = job.rotation.z;
   const frame = viewed(job.fit === 'last' ? fixedFrame(state, job) : frameFor(plant, job), job);
   const { raster, surface, turtle } = rasterFor(job.width, job.height);
-  const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}) };
+  const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}), ...(job.gradient > 0 ? { fillGradient: job.gradient / 100 } : {}) };
   let shapes;
   E.POSING.drawingForOutput = true;
   try { shapes = recordShapes(plant, options, frame, surface, turtle); } finally { E.POSING.drawingForOutput = false; }

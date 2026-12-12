@@ -120,24 +120,33 @@ async function libraries() {
 
 // Writes parameter lines into one plant in data/<library>.pla. Each line replaces the
 // plant's line with the same [kId], or goes in before the plant's end line if it has
-// none, so the file keeps its layout and git shows only the values that changed.
+// none, so the file keeps its layout and git shows only the values that changed. A fade
+// colour ([kLeafFaceColorGradient]) goes in right after its colour, and null removes one.
 // .pla files are windows-1252; latin1 keeps every byte as it was.
 async function savePlant({ library, plant, lines }) {
   if (!(await libraries()).includes(library)) throw Object.assign(new Error(`No library data/${library}.pla`), { status: 400 });
   const file = join(ROOT, 'data', `${library}.pla`);
   const rows = (await readFile(file, 'latin1')).split('\r\n');
   const start = rows.findIndex((row) => row.startsWith(`[${plant}] start PlantStudio plant`));
-  const end = start < 0 ? -1 : rows.findIndex((row, i) => i > start && /end PlantStudio plant/.test(row)); // as parsePlantFile finds it
+  let end = start < 0 ? -1 : rows.findIndex((row, i) => i > start && /end PlantStudio plant/.test(row)); // as parsePlantFile finds it
   if (start < 0 || end < 0) throw Object.assign(new Error(`No plant "${plant}" in data/${library}.pla`), { status: 400 });
   let replaced = 0, added = 0;
+  let removed = 0;
   for (const [id, line] of Object.entries(lines)) {
-    if (!/^k\w+$/.test(id) || /[\r\n]/.test(line) || !line.includes(`[${id}] =`)) throw Object.assign(new Error(`Bad line for ${id}`), { status: 400 });
-    const at = rows.findIndex((row, i) => i > start && i < end && row.includes(`[${id}] =`));
-    if (at >= 0) { rows[at] = line; replaced++; } else { rows.splice(end, 0, line); added++; }
+    const fade = /^k\w+Gradient$/.test(id);
+    if (!/^k\w+$/.test(id) || (line === null ? !fade : /[\r\n]/.test(line) || !line.includes(`[${id}] =`))) throw Object.assign(new Error(`Bad line for ${id}`), { status: 400 });
+    const find = (key) => rows.findIndex((row, i) => i > start && i < end && row.includes(`[${key}] =`));
+    const at = find(id);
+    if (line === null) { if (at >= 0) { rows.splice(at, 1); end--; removed++; } continue; }
+    if (at >= 0) { rows[at] = line; replaced++; continue; }
+    const colour = fade ? find(id.replace(/Gradient$/, '')) : -1;
+    rows.splice(colour >= 0 ? colour + 1 : end, 0, line);
+    end++;
+    added++;
   }
   await writeFile(file, rows.join('\r\n'), 'latin1');
   console.log(`saved ${Object.keys(lines).length} values into ${plant} in data/${library}.pla`);
-  return { file: `data/${library}.pla`, replaced, added };
+  return { file: `data/${library}.pla`, replaced, added, removed };
 }
 
 // Saves a whole plant, under the name given, into data/<file>.pla: replaces the plant of

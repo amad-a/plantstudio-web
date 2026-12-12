@@ -279,6 +279,10 @@ export class Plant {
       const value = this.get(param);
       plant.set(param, param.type === 'tdo' ? value.copy() : param.scurve ? { ...value } : value);
     }
+    for (const fade of FADE_FIELDS) {
+      const value = this.get(fade);
+      if (value != null) plant.set(fade, value);
+    }
     plant.noteLines = [...this.noteLines];
     plant.amendments = this.amendments.map((amendment) => ({ ...amendment }));
     plant.overgrowth = { ...this.overgrowth };
@@ -306,6 +310,17 @@ function cancelOutOppositeAmounts(added, taken) {
 // ------------------------------------------------------------------ .pla files
 
 const FIELDS = PARAMS.filter((p) => p.type !== 'header');
+
+// Fade colours aren't in the original: each 3D object face colour can have a second
+// colour its faces shade toward, top to bottom (parts.js fadeOf). Each one is a line
+// right after its colour, [kLeafFaceColorGradient] for [kLeafFaceColor], and only when
+// it's set, so plants without fades write exactly what the original did.
+const FACE_COLOR_KEYS = new Set(['faceColor', 'backfaceColor', 'alternateFaceColor', 'alternateBackfaceColor']);
+export const FADE_FIELDS = FIELDS
+  .filter((p) => p.type === 'color' && FACE_COLOR_KEYS.has(p.path.at(-1)) && p.path.at(-2) !== 'pInternode')
+  .map((p) => ({ ...p, id: `${p.id}Gradient`, name: `${p.name}, fade to`, path: [...p.path.slice(0, -1), `${p.path.at(-1)}Gradient`], def: undefined, fade: true, of: p.id }));
+const FADE_BY_ID = new Map(FADE_FIELDS.map((p) => [p.id, p]));
+const FADE_OF = new Map(FADE_FIELDS.map((p) => [p.of, p]));
 const FIELD_BY_ID = new Map(FIELDS.map((p) => [p.id, p]));
 
 function parseScurve(text) {
@@ -446,7 +461,7 @@ function readPlant(plant, lines, index) {
       continue;
     }
     const fieldID = /\[(\w+)\]/.exec(line.slice(0, line.indexOf('=')))?.[1];
-    const param = FIELD_BY_ID.get(fieldID);
+    const param = FIELD_BY_ID.get(fieldID) ?? FADE_BY_ID.get(fieldID);
     if (!param) continue;
     const value = line.slice(line.indexOf('=') + 1);
     if (param.type === 'tdo') {
@@ -481,6 +496,9 @@ export function plantToText(plant) {
     } else {
       out.push(label + value);
     }
+    const fade = FADE_OF.get(param.id);
+    const fadeValue = fade && plant.get(fade);
+    if (fadeValue != null) out.push(`${fade.name} [${fade.id}] =${fadeValue}`);
   }
   if (plant.noteLines.length) out.push('=== start note', ...plant.noteLines, '=== end note');
   for (const amendment of plant.amendments) {
