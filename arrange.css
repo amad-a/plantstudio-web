@@ -1,0 +1,26 @@
+/* The arrangement page: plant-lab.css's layout and the dark theme, plus its own lists. */
+
+.plant-list { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.plant-row {
+  display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center;
+  padding: 4px 6px; cursor: pointer; border: 1px solid transparent;
+}
+.plant-row:hover { background: var(--lite); }
+.plant-row.selected { border-color: var(--accent); background: var(--lite); }
+.plant-row.missing .plant-name b { color: var(--error); }
+.plant-name { min-width: 0; }
+.plant-name b { display: block; font-weight: 600; }
+.plant-name small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plant-row button { min-width: 0; padding: 0 8px; min-height: 20px; }
+.plant-row button.remove { padding: 0 6px; }
+
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; margin: 4px 0; }
+.field { display: grid; grid-template-columns: 64px 1fr; grid-template-rows: auto auto; align-items: center; column-gap: 6px; }
+.field > span { grid-row: 1 / 3; }
+.field input[type="number"], .field select { width: 100%; }
+.field small { grid-column: 2; font-size: 10px; }
+.field.check { display: flex; align-items: center; }
+.field input[type="color"] { width: 48px; height: 21px; padding: 0 2px; }
+
+#canvas.dragging { cursor: grabbing; }
+#canvas.panning { cursor: move; }

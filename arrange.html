@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plant arrangement</title>
+  <link rel="icon" href="icons/BreederForm_varyColors.png">
+  <link rel="stylesheet" href="vendor/98.css/98.css">
+  <link rel="stylesheet" href="plant-lab.css">
+  <link rel="stylesheet" href="plant-lab-dark.css">
+  <link rel="stylesheet" href="arrange.css">
+  <link rel="stylesheet" href="fonts.css">
+</head>
+<body>
+  <div class="window lab">
+    <div class="title-bar">
+      <div class="title-bar-text" id="title">Arrangement</div>
+      <div class="title-bar-status" id="live" title="Live reload status">connecting…</div>
+    </div>
+
+    <div class="window-body">
+      <div class="lab-grid">
+      <section class="viewer" aria-label="Arrangement">
+        <div class="toolbar">
+          <button id="addPlants" title="Add plant files to the arrangement">Add plants…</button>
+          <label>Draw
+            <select id="draw">
+              <option value="solids">Solids</option>
+              <option value="frames">Wire frames</option>
+              <option value="boxes">Boxes</option>
+            </select>
+          </label>
+          <label>Camera
+            <select id="cameraMode">
+              <option value="flat">Flat</option>
+              <option value="perspective">Perspective</option>
+            </select>
+          </label>
+          <span id="state" class="plant-state"></span>
+        </div>
+
+        <div class="stage" id="stage">
+          <figure class="view">
+            <canvas id="canvas" width="1280" height="960"></canvas>
+          </figure>
+          <div class="view-tools" role="toolbar" aria-label="View">
+            <button data-view="left" title="Orbit the camera 15° (←)">◀ Orbit</button>
+            <button data-view="right" title="Orbit the camera 15° (→)">Orbit ▶</button>
+            <button data-view="out" title="Zoom out (−)">−</button>
+            <button data-view="in" title="Zoom in (+)">+</button>
+            <button data-view="fit" title="Fit every plant in the picture (0)">Fit</button>
+            <button data-view="spin" aria-pressed="false" title="Keep orbiting the camera (s)">Spin</button>
+            <button data-view="png" title="Save the picture's exact pixels as a PNG">PNG</button>
+            <button id="fullscreen" title="Fullscreen (F)">⛶</button>
+          </div>
+        </div>
+        <p class="view-hint muted" id="viewHint">Click a plant to select it, drag to move it · drag empty space to move the view · scroll to zoom · ← → orbit · 0 fits · s spins · F fullscreen</p>
+        <div id="problems" aria-live="polite"></div>
+      </section>
+
+      <section class="info" aria-label="Arrangement settings">
+        <div class="window tab-window">
+          <div class="window-body" id="panel"></div>
+        </div>
+      </section>
+      </div>
+    </div>
+
+    <div class="status-bar">
+      <p class="status-bar-field" id="status">Starting…</p>
+      <p class="status-bar-field narrow" id="timing"></p>
+    </div>
+  </div>
+
+  <script type="module" src="arrange.js"></script>
+</body>
+</html>

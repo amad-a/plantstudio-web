@@ -7,6 +7,8 @@
   <link rel="icon" href="icons/BreederForm_varyColors.png">
   <link rel="stylesheet" href="vendor/98.css/98.css">
   <link rel="stylesheet" href="plant-lab.css">
+  <link rel="stylesheet" href="plant-lab-dark.css">
+  <link rel="stylesheet" href="fonts.css">
 </head>
 <body>
   <div class="window lab">
@@ -29,6 +31,7 @@
           <span id="plantState" class="plant-state"></span>
         </label>
         <button id="openPlant" title="Open one of your plant files (⌘S saves it)">Open…</button>
+        <a class="open" href="arrange.html" target="arrange" title="Place several plant files in one picture">Arrange ↗</a>
         <label>Draw
           <select id="draw">
             <option value="solids">Solids</option>
@@ -60,6 +63,7 @@
 
       <div class="toolbar paint">
         <button id="paint" title="Paint this day's picture one shape at a time, outlining each new shape in red">▶ Paint</button>
+        <button id="paintClear" class="square" title="Stop painting and show the whole plant" hidden>■</button>
         <label title="Engine order is what RasterSurface really paints: sorted back to front in Solids, walk order in Wire frames and Boxes">Order
           <select id="paintOrder">
             <option value="engine">As the engine paints</option>
@@ -70,7 +74,7 @@
         <input type="color" id="highlight" value="#ff0000" aria-label="Highlight colour" class="highlight-color">
       </div>
       <div class="toolbar record">
-        <button id="rec" title="Record the next ▶ Grow, Spin or ▶ Paint as a video">● Rec</button>
+        <button id="rec" title="Record ▶ Grow, ▶ Paint and Spin into one video, cutting wherever you pause">● Rec</button>
         <label title="ffmpeg settings, as in tools/render-video.mjs">Video
           <select id="videoFormat">
             <option value="prores">ProRes 4444 .mov (QuickTime, editors)</option>
@@ -106,9 +110,10 @@
           <button data-view="png" title="Save the picture's exact pixels as a PNG (scale: Drawing tab)">PNG</button>
           <button data-view="copy" title="Copy the picture's exact pixels to the clipboard">Copy</button>
           <button data-view="reset" title="Reset turn, zoom and position (0 or double-click)">Reset</button>
+          <button id="fullscreen" title="Fullscreen (F)">⛶</button>
         </div>
       </div>
-      <p class="view-hint muted" id="viewHint">Drag to turn · shift- or right-drag to move · scroll or pinch to zoom · s spins · double-click resets</p>
+      <p class="view-hint muted" id="viewHint">Drag to turn · shift- or right-drag to move · scroll or pinch to zoom · s spins · double-click resets · F fullscreen</p>
 
       <div id="problems" aria-live="polite"></div>
 

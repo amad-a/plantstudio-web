@@ -326,3 +326,11 @@ details.parts summary { cursor: pointer; }
 
 .plant-state { color: #c06000; font-size: 12px; white-space: nowrap; margin-left: 6px; }
 .plant-state:empty { display: none; }
+
+/* ■ beside ▶ Paint, while a paint is paused part-way */
+.toolbar button.square { min-width: 0; padding: 0 8px; }
+
+/* ⓘ: each tab's explanation, folded away until asked for */
+.info-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+.info-row + fieldset { margin-top: 0; }
+button.info-toggle { min-width: 0; padding: 0 10px; min-height: 20px; }

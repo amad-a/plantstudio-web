@@ -10,7 +10,7 @@
 import { createServer } from 'node:http';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { watch } from 'node:fs';
+import { existsSync, statSync, watch, watchFile } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +35,7 @@ const TYPES = {
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.gif': 'image/gif',
   '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/plain; charset=utf-8', '.pla': 'application/octet-stream', '.tdo': 'application/octet-stream',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.woff2': 'font/woff2', '.woff': 'font/woff',
 };
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
@@ -108,7 +109,7 @@ for (const folder of ['src', 'data']) {
 }
 // The lab's own files reload the whole page.
 watch(ROOT, (_, name) => {
-  if (name && /^plant-lab[\w-]*\.(js|css|html)$/.test(name)) send({ type: 'page', file: name });
+  if (name && /^(plant-lab|arrange)[\w-]*\.(js|css|html)$/.test(name)) send({ type: 'page', file: name });
 });
 
 // ------------------------------------------------------------------ plant files
@@ -151,20 +152,44 @@ async function readSnapshot(path) {
   return { path, name: plantName(path), data, engine: await engineVersion() };
 }
 
-// A macOS dialog, in front of everything; null if you cancel it.
-async function dialog(lines, args) {
-  const script = ['on run argv', 'activate', ...lines, 'end run'];
-  const out = await run('osascript', [...script.flatMap((line) => ['-e', line]), ...args], { timeout: 600000 });
-  if (!out.ok) {
-    if (/-128/.test(out.stderr)) return null; // cancelled
-    throw bad(`The file dialog failed: ${out.stderr.trim()}`, 500);
+// A macOS file panel, in front of everything; null if you cancel it. AppKit through JXA,
+// as an accessory app: AppleScript's `activate` took about 2 s to bring osascript forward
+// before the dialog showed, this takes about 0.1 s.
+const PANEL_SCRIPT = `
+ObjC.import('AppKit');
+function run([kind, folder, name, message, multiple]) {
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  app.activateIgnoringOtherApps(true);
+  const panel = kind === 'save' ? $.NSSavePanel.savePanel : $.NSOpenPanel.openPanel;
+  panel.message = message;
+  panel.directoryURL = $.NSURL.fileURLWithPath(folder);
+  panel.allowedFileTypes = $(['json']);
+  if (kind === 'save') {
+    panel.nameFieldStringValue = name;
+    panel.canCreateDirectories = true;
+  } else {
+    panel.canChooseDirectories = false;
+    panel.allowsMultipleSelection = multiple === '1';
   }
-  return out.stdout.trim();
+  panel.level = $.NSModalPanelWindowLevel;
+  if (panel.runModal !== $.NSModalResponseOK) return '';
+  if (kind === 'save') return panel.URL.path.js;
+  const paths = [];
+  const urls = panel.URLs;
+  for (let i = 0; i < urls.count; i++) paths.push(urls.objectAtIndex(i).path.js);
+  return paths.join('\\n');
+}`;
+async function panel(kind, { folder, name = '', message = '', multiple = false }) {
+  if (folder && existsSync(folder) && !statSync(folder).isDirectory()) folder = dirname(folder);
+  const out = await run('osascript', ['-l', 'JavaScript', '-e', PANEL_SCRIPT, kind, folder, name, message, multiple ? '1' : '0'], { timeout: 600000 });
+  if (!out.ok) throw bad(`The file dialog failed: ${out.stderr.trim()}`, 500);
+  return out.stdout.trim() || null;
 }
 
 async function chooseOpen() {
   await mkdir(PLANTS, { recursive: true });
-  const path = await dialog(['POSIX path of (choose file with prompt "Open a plant" of type {"public.json"} default location (POSIX file (item 1 of argv)))'], [PLANTS]);
+  const path = await panel('open', { folder: PLANTS, message: 'Open a plant' });
   return path ? readSnapshot(path) : { cancelled: true };
 }
 
@@ -172,7 +197,7 @@ async function chooseSave(name, near) {
   await mkdir(PLANTS, { recursive: true });
   const folder = near && isAbsolute(near) ? dirname(near) : PLANTS;
   const fileName = `${String(name ?? 'plant').replace(/[/:]/g, '-').trim() || 'plant'}.json`;
-  let path = await dialog(['POSIX path of (choose file name with prompt "Save plant as" default name (item 1 of argv) default location (POSIX file (item 2 of argv)))'], [fileName, folder]);
+  let path = await panel('save', { folder, name: fileName, message: 'Save plant as' });
   if (!path) return { cancelled: true };
   if (!/\.json$/i.test(path)) path += '.json';
   return { path, name: plantName(path) };
@@ -217,6 +242,94 @@ async function setIcon(path, png) {
   if (out.stdout.trim() !== 'ok') console.log(`couldn't set the icon of ${path}: ${out.stdout.trim() || out.stderr.trim()}`);
 }
 const hasIcon = async (path) => (await run('xattr', ['-p', 'com.apple.ResourceFork', path])).ok;
+
+// ------------------------------------------------------------------ arrangements
+
+// An arrangement (arrange.html) places plant files in one picture: where each one stands,
+// its size and turn, plus the camera and the picture's settings. It refers to its plant
+// files, never copies them, so saving a plant in the lab changes every arrangement it's
+// in. Each plant is stored by its path relative to the arrangement (so a folder can move
+// as a whole) and by its absolute path (so the arrangement can move on its own).
+const ARRANGEMENTS = join(ROOT, 'arrangements');
+const ARRANGEMENT = 'plant-arrangement';
+
+async function readArrangement(path) {
+  path = String(path ?? '');
+  if (!isAbsolute(path) || !/\.json$/i.test(path)) throw bad('Not an arrangement file (.json).');
+  if (!(await stat(path).catch(() => null))) throw bad(`${path} isn't there any more.`, 404);
+  let data;
+  try { data = JSON.parse(await readFile(path, 'utf8')); } catch (error) { throw bad(`Couldn't read ${basename(path)}: ${error.message}`); }
+  if (data?.format !== ARRANGEMENT) {
+    throw bad(data?.format === 1 && data.plant ? `${basename(path)} is a plant file: use Add plants…` : `${basename(path)} isn't an arrangement.`);
+  }
+  const folder = dirname(path);
+  data.plants = (data.plants ?? []).map((entry) => {
+    const near = entry.file ? resolve(folder, entry.file) : null;
+    const found = [near, entry.path].find((each) => each && existsSync(each));
+    return { ...entry, path: found ?? entry.path ?? near, missing: !found };
+  });
+  return { path, name: plantName(path), data };
+}
+
+async function chooseArrangement() {
+  await mkdir(ARRANGEMENTS, { recursive: true });
+  const path = await panel('open', { folder: ARRANGEMENTS, message: 'Open an arrangement' });
+  return path ? readArrangement(path) : { cancelled: true };
+}
+
+// Plant files to add, several at once; files that aren't plant files are reported, not added.
+async function choosePlants(near) {
+  await mkdir(PLANTS, { recursive: true });
+  const out = await panel('open', { folder: near && isAbsolute(near) && existsSync(near) ? near : PLANTS, message: 'Add plants', multiple: true });
+  if (!out) return { cancelled: true };
+  const plants = [], problems = [];
+  for (const path of out.split('\n').filter(Boolean)) {
+    try { plants.push(await readSnapshot(path)); } catch (error) { problems.push(error.message); }
+  }
+  return { plants, problems };
+}
+
+async function chooseArrangementSave(name, near) {
+  await mkdir(ARRANGEMENTS, { recursive: true });
+  const folder = near && isAbsolute(near) ? dirname(near) : ARRANGEMENTS;
+  const fileName = `${String(name ?? 'arrangement').replace(/[/:]/g, '-').trim() || 'arrangement'}.json`;
+  let path = await panel('save', { folder, name: fileName, message: 'Save arrangement as' });
+  if (!path) return { cancelled: true };
+  if (!/\.json$/i.test(path)) path += '.json';
+  return { path, name: plantName(path) };
+}
+
+async function saveArrangement({ path, data, thumbnail }) {
+  path = String(path ?? '');
+  if (!isAbsolute(path) || !/\.json$/i.test(path)) throw bad('Arrangements are .json files.');
+  if (!data || typeof data !== 'object' || !Array.isArray(data.plants)) throw bad('That arrangement doesn\'t look right.');
+  const exists = await stat(path).then(() => true, () => false);
+  if (exists) await readArrangement(path); // only ever replaces an arrangement
+  const folder = dirname(path);
+  const plants = data.plants.map(({ missing: _, ...entry }) => ({
+    ...entry, file: entry.path ? relative(folder, entry.path).split(sep).join('/') : entry.file,
+  }));
+  const out = { format: ARRANGEMENT, version: 1, saved: new Date().toISOString(), camera: data.camera, scene: data.scene, plants };
+  await mkdir(folder, { recursive: true });
+  await writeFile(path, pretty(out) + '\n', 'utf8');
+  console.log(`${exists ? 'saved' : 'created'} ${relative(ROOT, path).startsWith('..') ? path : relative(ROOT, path)}`);
+  if (thumbnail) await setIcon(path, Buffer.from(String(thumbnail), 'base64'));
+  return { path, name: plantName(path), created: !exists };
+}
+
+// Plant files an arrangement shows: a change on disk (saving in the lab, or any editor) is
+// sent to the pages as { type: 'plant-file', path }. Polled, so replaced files are noticed too.
+const watched = new Set();
+function watchPlantFiles(paths) {
+  for (const path of paths ?? []) {
+    if (typeof path !== 'string' || !isAbsolute(path) || !/\.json$/i.test(path) || watched.has(path) || watched.size > 2000) continue;
+    watched.add(path);
+    watchFile(path, { interval: 600 }, (now, before) => {
+      if (now.mtimeMs !== before.mtimeMs || now.size !== before.size) send({ type: 'plant-file', path });
+    });
+  }
+  return { watching: watched.size };
+}
 
 // Plants in plants/ that lost their icon (a checkout, a clone, a copy) get it back from the thumbnail.
 async function restoreIcons() {
@@ -376,6 +489,28 @@ const server = createServer(async (request, response) => {
           if (process.platform === 'darwin') spawn('open', ['-R', file], { stdio: 'ignore', detached: true }).unref();
           result = { ok: true };
         } else return notFound(response);
+      } catch (error) {
+        response.writeHead(error.status ?? 500, { 'Content-Type': 'text/plain', ...NO_STORE });
+        response.end(error.message);
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json', ...NO_STORE });
+      response.end(JSON.stringify(result));
+      return;
+    }
+    if ((path.startsWith('/lab/arrange/') || path === '/lab/watch') && request.method === 'POST') {
+      const origin = request.headers.origin;
+      if (origin && origin !== `http://127.0.0.1:${PORT}` && origin !== `http://localhost:${PORT}`) return notFound(response);
+      let result;
+      try {
+        const body = await readJson(request);
+        if (path === '/lab/watch') result = watchPlantFiles(body.paths);
+        else if (path === '/lab/arrange/open') result = await chooseArrangement();
+        else if (path === '/lab/arrange/read') result = await readArrangement(body.path);
+        else if (path === '/lab/arrange/add') result = await choosePlants(body.near);
+        else if (path === '/lab/arrange/save-as') result = await chooseArrangementSave(body.name, body.near);
+        else if (path === '/lab/arrange/save') result = await saveArrangement(body);
+        else return notFound(response);
       } catch (error) {
         response.writeHead(error.status ?? 500, { 'Content-Type': 'text/plain', ...NO_STORE });
         response.end(error.message);

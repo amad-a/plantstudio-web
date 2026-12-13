@@ -155,8 +155,12 @@ node tools/plant-lab.mjs      # serves the repo at http://127.0.0.1:8124/plant-l
   order or the turtle's walk order, outlining each new shape. Spin turns the plant around its
   stem, also while it grows. Show limits the picture to lines (stems) or triangles (3D objects).
   PNG and Copy take the canvas's exact pixels, optionally scaled up by whole pixels.
-  **● Rec** records the next Grow, Spin or Paint as a video: the page sends each frame to the
-  lab server, which pipes it into ffmpeg with the same formats as `tools/render-video.mjs`
+  ▶ Grow, ▶ Paint and Spin pause and carry on (❚❚ / ▶). A paint paused part-way stays painted
+  that far while you turn, spin or grow the plant; ■ shows it whole again.
+  **● Rec** records a session as one video, at 60 fps: armed, it starts with the next Grow,
+  Paint or Spin, every one after adds to it, and pausing cuts, so you can build scenes (paint,
+  pause, spin, pause, paint more…). **■ Finish** ends it. The page sends each frame to the lab
+  server, which pipes it into ffmpeg with the same formats as `tools/render-video.mjs`
   (ProRes 4444, lossless or shareable H.264, or PNG frames), into `videos/`.
 - **Parts drawn** hides parts of the plant by their .pla names (petioles, bracts, sepals,
   anthers, fruit…) without moving the rest, and **Smooth lines** swaps Bresenham's hard-pixel
@@ -175,6 +179,16 @@ node tools/plant-lab.mjs      # serves the repo at http://127.0.0.1:8124/plant-l
   macOS keeps custom icons outside the file's contents, so git and some copies drop them:
   plants in `plants/` also keep the picture in `plants/thumbnails/`, and the lab server puts
   missing icons back when it starts. Opening a file that has no icon gives it one.
+- **Arrangements** (`arrange.html`, or **Arrange ↗** in the lab) put several plant files in one
+  picture. Plants are linked, not copied: an arrangement file (in `arrangements/` to start
+  with) keeps each plant's path, relative and absolute, and when you save a plant in the lab
+  every open arrangement using it redraws. Here you only place plants: across, lift and depth
+  on a stage, size and turn. The camera is saved with the arrangement: **Flat** (straight on;
+  depth only decides what's in front) or **Perspective** (further back is higher and smaller),
+  and an orbit angle, with Spin. Each plant is drawn and sorted by the original code, so a
+  one-plant arrangement is pixel for pixel the lab's picture. In Solids the plants' sorted
+  shapes are then merged by depth, so overlapping plants weave together; Wire frames and
+  Boxes don't sort, so plants paint whole, back to front, like PlantStudio's own window.
 - **Compare with last commit** draws the same plant with the code from `git HEAD` beside
   yours, and counts the pixels that differ.
 

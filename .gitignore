@@ -1,3 +1,6 @@
 node_modules/
 .DS_Store
 videos/
+
+# ABC Areal is licensed (Dinamo): no public repositories. Copy the WOFF2 files in locally.
+fonts/abc-areal/

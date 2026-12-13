@@ -310,6 +310,7 @@ function draw(state, job) {
   const background = hex(job.bg);
   const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}), ...(job.gradient > 0 ? { fillGradient: job.gradient / 100 } : {}) };
   raster.smooth = !!job.smooth;
+  if (job.paint) return drawPainted(state, job, frame, raster, surface, turtle, options, background);
   let lines = 0, triangles = 0;
   const drawLine = surface.drawLine, drawTriangle = surface.drawTriangle;
   surface.drawLine = function (...args) { lines++; return drawLine.apply(this, args); };
@@ -358,7 +359,7 @@ async function render(job, id) {
   post({
     type: 'frame', id, width: out.width, height: out.height, pixels: out.pixels.buffer,
     stats: { ...out.stats, growMs, drawMs: out.drawMs },
-    curve: targetCurve(state.plant), parts: state.parts,
+    curve: targetCurve(state.plant), parts: state.parts, frame: out.frame,
   }, [out.pixels.buffer]);
 }
 
@@ -390,6 +391,45 @@ async function play(job, id) {
 // swapped for a recorder, and the plant draws through your own Turtle and finish(), so an
 // edit to the sort or the draw modes shows up here too. The walk order is the same shapes
 // in the order the turtle made them.
+// A ▶ Paint paused part-way: only the first part of the shapes, in paint order, so
+// turning, spinning and growing keep the plant "painted this far" until it's resumed.
+function drawPainted(state, job, frame, raster, surface, turtle, options, background) {
+  const { plant } = state;
+  const started = performance.now();
+  const list = paintList(plant, job, job.paint.order, frame, surface, turtle, options);
+  const shown = list.slice(0, Math.round(job.paint.fraction * list.length));
+  raster.clear(background);
+  raster.owner = 1;
+  try { for (const item of shown) surface.paint(item); } finally { raster.owner = 0; }
+  const drawMs = performance.now() - started;
+  const pixels = raster.pixels.slice();
+  let painted = 0;
+  for (let i = 0; i < pixels.length; i += 7) if (raster.owners[i]) painted++;
+  const lines = shown.filter((item) => item.isLine).length;
+  return {
+    pixels, width: job.width, height: job.height, drawMs, frame,
+    stats: {
+      day: plant.age, lastDay: plant.lastDay(), maturity: plant.pGeneral.ageAtMaturity,
+      partsCreated: plant.partsCreated, biomass: plant.totalBiomass_pctMPB,
+      lines, triangles: shown.length - lines, painted, skipped: state.skipped,
+      paint: { done: shown.length, total: list.length },
+    },
+  };
+}
+
+// Every shape the picture is made of, in the order ▶ Paint lays them down.
+function paintList(plant, job, order, frame, surface, turtle, options) {
+  let shapes;
+  E.POSING.drawingForOutput = true;
+  try { shapes = recordShapes(plant, options, frame, surface, turtle); } finally { E.POSING.drawingForOutput = false; }
+  surface.options = options; // paint() reads these; recording left them set, but be sure
+  const keep = keeps(job);
+  const ordered = order === 'walk' ? shapes.walk : shapes.engine;
+  const list = keep ? ordered.filter(keep) : ordered;
+  list.sorted = shapes.sorted;
+  return list;
+}
+
 function recordShapes(plant, options, frame, surface, turtle) {
   const engine = [];
   let walk = null;
@@ -489,21 +529,20 @@ async function paintShapes(job, id) {
   const frame = viewed(job.fit === 'last' ? fixedFrame(state, job) : frameFor(plant, job), job);
   const { raster, surface, turtle } = rasterFor(job.width, job.height);
   const options = { ...E.DRAW_MODES[job.draw], ...(job.lineWidth > 1 ? { outlineWidth: job.lineWidth } : {}), ...(job.gradient > 0 ? { fillGradient: job.gradient / 100 } : {}) };
-  let shapes;
-  E.POSING.drawingForOutput = true;
-  try { shapes = recordShapes(plant, options, frame, surface, turtle); } finally { E.POSING.drawingForOutput = false; }
-  const keep = keeps(job);
-  const ordered = job.order === 'walk' ? shapes.walk : shapes.engine;
-  const list = keep ? ordered.filter(keep) : ordered;
+  const list = paintList(plant, job, job.order, frame, surface, turtle, options);
+  const shapes = { sorted: list.sorted };
   const highlight = job.highlight ? hex(job.highlight) : null;
-  surface.options = options; // paint() reads these; recording left them set, but be sure
   raster.smooth = !!job.smooth;
 
-  const frames = Math.max(1, Math.round((job.seconds || 4) * 60));
+  // job.fps frames a second (60 live; the video's rate while recording), and the whole
+  // picture in job.seconds. job.start resumes a paused paint: that fraction goes down at once.
+  const fps = job.fps || 60;
+  const frames = Math.max(1, Math.round((job.seconds || 4) * fps));
   const step = Math.max(1, Math.ceil(list.length / frames));
-  const delay = 1000 / 60;
+  const delay = 1000 / fps;
   raster.clear(hex(job.bg));
-  let i = 0;
+  let i = Math.min(list.length, Math.round((job.start || 0) * list.length));
+  for (const item of list.slice(0, i)) surface.paint(item);
   while (current === id) {
     const started = performance.now();
     const batch = list.slice(i, i + step);
@@ -539,6 +578,146 @@ async function paintShapes(job, id) {
   if (current === id) post({ type: 'done', id });
 }
 
+// ------------------------------------------------------------------ arrangements (arrange.html)
+
+// Several plant files in one picture. Each plant is built, grown and drawn exactly as the
+// lab draws it alone; only the combining is new:
+// - Solids: each plant is drawn and sorted by the original code (RasterSurface.finish: the
+//   same quicksort, depths and "a 3D object sorts as one" quirk), right away, so no plant's
+//   depths can touch another's. The sorted lists are then merged by those depths, moved by
+//   how far each plant stands from the camera, ties going to the plant further back. Each
+//   plant keeps its own order exactly; only the interleaving between plants is new.
+// - Wire frames and boxes don't sort (as in the original), so plants paint whole, one after
+//   another from back to front, like PlantStudio's own window of several plants.
+const scenePlants = new Map(); // file path -> { version, plant, parts, overgrowth }
+
+async function scenePlant(entry) {
+  let held = scenePlants.get(entry.key);
+  if (!held || held.version !== entry.version) {
+    if (!entry.data) throw new Error(`No data for ${entry.name}`);
+    const source = entry.data.source ?? {};
+    let base = null;
+    try { base = (await library(source.library)).find((plant) => plant.name === source.plant); } catch { /* library gone */ }
+    base ??= (await library(LIBRARIES[0]))[0];
+    const plant = base.copy();
+    plant.name = entry.name;
+    const values = {};
+    for (const [id, value] of Object.entries(entry.data.plant ?? {})) if (BY_ID.has(id)) values[id] = value;
+    applyOverrides(plant, values);
+    held = { version: entry.version, plant, parts: [0], overgrowth: null };
+    scenePlants.set(entry.key, held);
+  }
+  const og = entry.overgrowth ?? { days: 0, rate: 3, mode: 'wake' };
+  const key = JSON.stringify(og);
+  if (held.overgrowth !== key) {
+    Object.assign(held.plant.overgrowth, { days: og.days, rate: og.rate / 100, swell: og.mode === 'swell', wake: og.mode === 'wake' });
+    held.plant.reset();
+    held.overgrowth = key;
+  }
+  return held;
+}
+
+// Where a plant lands: the camera turns positions around the middle of the arrangement the
+// way a plant's own turn turns its points ((x, z) -> (x cos + z sin, -x sin + z cos), +z
+// toward you), then Flat drops depth and Perspective shrinks and raises with distance.
+// Only positions get perspective; each plant is still drawn the original, flat way.
+function placeOnStage(entry, camera, width, height) {
+  const angle = ((camera.angle ?? 0) * Math.PI) / 180, c = Math.cos(angle), s = Math.sin(angle);
+  const x0 = entry.across ?? 0, z0 = -(entry.depth ?? 0);
+  const x = x0 * c + z0 * s, z = -x0 * s + z0 * c;
+  const zoom = camera.zoom ?? 1, pan = camera.pan ?? { x: 0, y: 0 };
+  const cx = width / 2 + pan.x, ground = height * 0.85 + pan.y;
+  let k = 1, y = ground;
+  if (camera.mode === 'perspective') {
+    const distance = Math.max(10, camera.distance ?? 800), far = distance - z;
+    if (far < distance * 0.05) return null; // at or behind the camera
+    k = distance / far;
+    const horizon = ground - (camera.rise ?? 150);
+    y = horizon + (ground - horizon) * k;
+  }
+  return {
+    x: cx + x * zoom * k, y: y - (entry.lift ?? 0) * zoom * k, scale: zoom * (entry.size ?? 1) * k,
+    z: z * zoom, turn: (entry.rotation?.x ?? 0) + (entry.turn ?? 0) + (camera.angle ?? 0),
+  };
+}
+
+async function scene(job) {
+  const { raster, surface, turtle } = rasterFor(job.width, job.height);
+  raster.smooth = !!job.smooth;
+  const placed = [], problems = [];
+  for (const [index, entry] of job.plants.entries()) {
+    if (!entry.key) continue;
+    try {
+      const held = await scenePlant(entry);
+      growTo(held, entry.age ?? held.plant.pGeneral.ageAtMaturity);
+      const where = placeOnStage(entry, job.camera, job.width, job.height);
+      if (where) placed.push({ index, entry, held, where });
+    } catch (error) {
+      problems.push({ index, message: error.message });
+    }
+  }
+  placed.sort((a, b) => a.where.z - b.where.z || a.index - b.index); // back to front
+  const optionsFor = (entry) => ({
+    ...E.DRAW_MODES[job.draw], ...(entry.lineWidth > 1 ? { outlineWidth: entry.lineWidth } : {}), ...(entry.gradient > 0 ? { fillGradient: entry.gradient / 100 } : {}),
+  });
+  const bounds = new Map();
+  const grow = (index, item) => {
+    const b = bounds.get(index) ?? { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+    for (const [x, y] of item.points) { b.left = Math.min(b.left, x); b.right = Math.max(b.right, x); b.top = Math.min(b.top, y); b.bottom = Math.max(b.bottom, y); }
+    bounds.set(index, b);
+  };
+  const turn = ({ held, entry, where }) => {
+    const { plant } = held;
+    plant.xRotation = where.turn; plant.yRotation = entry.rotation?.y ?? 0; plant.zRotation = entry.rotation?.z ?? 0;
+    return plant;
+  };
+  const started = performance.now();
+  raster.clear(hex(job.bg));
+  E.POSING.drawingForOutput = true;
+  try {
+    if (job.draw === 'solids') {
+      const lists = placed.map((p) => {
+        const items = [];
+        surface.paint = (item) => items.push(item); // finish() hands over its sorted list
+        try { turn(p).drawOn(turtle, optionsFor(p.entry), p.where.scale, p.where.x, p.where.y); } finally { delete surface.paint; }
+        const keep = keeps({ hidden: p.entry.hidden, shapes: job.shapes });
+        return { p, items, at: 0, keep, options: optionsFor(p.entry) };
+      });
+      for (;;) {
+        let next = null;
+        for (const list of lists) {
+          if (list.at >= list.items.length) continue;
+          const key = list.items[list.at].zForSorting + list.p.where.z;
+          if (!next || key < next.key) next = { list, key };
+        }
+        if (!next) break;
+        const { list } = next, item = list.items[list.at++];
+        if (list.keep && !list.keep(item)) continue;
+        surface.options = list.options;
+        raster.owner = list.p.index + 1;
+        surface.paint(item);
+        grow(list.p.index, item);
+      }
+    } else {
+      for (const p of placed) {
+        const keep = keeps({ hidden: p.entry.hidden, shapes: job.shapes });
+        const paint = surface.paint;
+        surface.paint = function (item) { if (keep && !keep(item)) return; grow(p.index, item); paint.call(this, item); };
+        raster.owner = p.index + 1;
+        try { turn(p).drawOn(turtle, optionsFor(p.entry), p.where.scale, p.where.x, p.where.y); } finally { delete surface.paint; }
+      }
+    }
+  } finally {
+    E.POSING.drawingForOutput = false;
+    raster.owner = 0;
+  }
+  return {
+    width: job.width, height: job.height, pixels: raster.pixels.slice(), owners: raster.owners.slice(),
+    drawMs: performance.now() - started, problems,
+    plants: placed.map(({ index, where, held }) => ({ index, x: where.x, y: where.y, scale: where.scale, day: held.plant.age, bounds: bounds.get(index) ?? null })),
+  };
+}
+
 // ------------------------------------------------------------------ messages
 
 self.onmessage = async ({ data }) => {
@@ -553,6 +732,10 @@ self.onmessage = async ({ data }) => {
     else if (type === 'paint') await paintShapes(job, id);
     else if (type === 'snapshot') post({ type: 'snapshot', id, ...(await snapshotPlant(job)) });
     else if (type === 'open') post({ type: 'open', id, ...(await openFile(job)) });
+    else if (type === 'scene') {
+      const out = await scene(job);
+      post({ type: 'scene', id, ...out, pixels: out.pixels.buffer, owners: out.owners.buffer }, [out.pixels.buffer, out.owners.buffer]);
+    }
     else if (type === 'stop') current = -1;
   } catch (error) {
     if (type === 'render' || type === 'play' || type === 'paint') grown = null; // don't keep a half-grown plant

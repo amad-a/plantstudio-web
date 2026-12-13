@@ -1,0 +1,39 @@
+/* Type for every page: ABC Areal for text, ABC Areal Mono for code. Loaded last, after
+   98.css and each page's own stylesheet.
+
+   ABC Areal is licensed from Dinamo, and the licence doesn't allow the font files in a
+   public repository, so fonts/abc-areal/ is in .gitignore. Without the files, everything
+   falls back to the system's sans-serif and monospace fonts. */
+
+@font-face {
+  font-family: "ABC Areal";
+  src: url(fonts/abc-areal/ABCArealVariable.woff2) format("woff2");
+  font-weight: 400 700;
+  font-style: oblique 0deg 12deg;
+  font-display: swap;
+}
+@font-face {
+  font-family: "ABC Areal Mono";
+  src: url(fonts/abc-areal/ABCArealMonoVariable.woff2) format("woff2");
+  font-weight: 400 700;
+  font-style: oblique 0deg 12deg;
+  font-display: swap;
+}
+
+:root {
+  --sans: "ABC Areal", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: "ABC Areal Mono", ui-monospace, Menlo, monospace;
+  --prose-font: var(--sans);
+}
+
+/* 98.css sets its pixel font (with smoothing off) on these. */
+body, .title-bar, .window, button, input, label, legend, li[role=tab], option, select, table, textarea, ul.tree-view, .lede, .prose {
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+code, code *, pre, kbd, samp, .mono, .snippet, .cmd, .log, .where {
+  font-family: var(--mono);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}

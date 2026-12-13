@@ -118,10 +118,14 @@ export const TOPICS = [
       happened. Change one part's size and compare proportions, or turn on <b>Compare with last commit</b> to
       see it beside the original.</p>
       <p>Stem widths go through the line brush (round, odd pixel widths), so small width changes may not
-      show until they cross a pixel.</p>`,
+      show until they cross a pixel.</p>
+      <p>A flower's own stem isn't the plant stem: it's the inflorescence stalk (<i>Primary stalk length</i>)
+      and then the pedicel just under the flower, both as wide as the inflorescence <i>Stem width</i>.
+      A tulip's whole stem is these; its plant stem is 0 mm long.</p>`,
     featured: ['kInternodeLengthAtOptimalFinalBiomassAndExpansion_mm', 'kInternodeWidthAtOptimalFinalBiomassAndExpansion_mm', 'kLeafScaleAtOptimalBiomass',
       'kLeafPetioleLengthAtOptimalBiomass_mm', 'kLeafPetioleWidthAtOptimalBiomass_mm', 'kFlowerScaleAtFullSizeFemale', 'kFruitScaleAtFullSize',
-      'kInflorescencePeduncleLengthFemale', 'kInternodeLengthMultiplierDueToBolting'],
+      'kInflorescenceInternodeWidthFemale', 'kInflorescenceTerminalStalkLengthFemale', 'kInflorescencePeduncleLengthFemale',
+      'kInflorescencePedicelLengthFemale', 'kInternodeLengthMultiplierDueToBolting'],
     categories: ['Lengths', 'Widths', '3D objects'],
     code: [
       { file: 'src/model/parts.js', find: ['export class Internode', '  drawInternode() {'], label: 'Internode.drawInternode', note: 'length and width from biomass × mm parameters' },
@@ -213,7 +217,7 @@ export const TOPICS = [
       Fruit uses the "alternate" colours while unripe and the main ones once ripe.</p>
       <p>In boxes and wire frames, each outline is drawn in the face colour itself.</p>`,
     featured: ['kInternodeFaceColor', 'kLeafFaceColor', 'kLeafBackfaceColor', 'kLeafPetioleColor', 'kFlowerFemaleFaceColor', 'kFlowerFemaleBackfaceColor',
-      'kFlowerSepalFemaleFaceColor', 'kFruitUnripeFaceColor', 'kFruitRipeFaceColor', 'kInflorescenceFemaleStalkColor', 'kSeedlingLeafFaceColor', 'kRootTopFaceColor'],
+      'kFlowerSepalFemaleFaceColor', 'kFruitUnripeFaceColor', 'kFruitRipeFaceColor', 'kInflorescenceFemaleStalkColor', 'kInflorescenceFemalePedicelColor', 'kSeedlingLeafFaceColor', 'kRootTopFaceColor'],
     categories: ['Colors'],
     code: [
       { file: 'src/model/support.js', find: 'export const rgb', label: 'rgb', note: 'packs r, g, b into a TColor' },

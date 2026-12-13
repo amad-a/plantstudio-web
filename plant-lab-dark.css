@@ -1,0 +1,180 @@
+/* The plant lab, dark: 98.css's shapes and sizes, in near-black navy and purple, with
+   Windows 98's gradient title bar in deep indigo to violet, and smooth sans-serif type.
+   (tools/make-marble.py makes marble title-bar textures, unused for now.) Loaded after 98.css and plant-lab.css. */
+
+:root {
+  --dark: #000000;      /* the outer edge of a bevel (98.css: #0a0a0a) */
+  --shade: #0a0912;     /* its inner shadow (grey) */
+  --face: #17142a;      /* windows and buttons (silver) */
+  --lite: #2c2840;      /* inner highlight (#dfdfdf) */
+  --hi: #4b4566;        /* outer highlight (white) */
+  --field: #0c0b14;     /* sunken fields, text boxes, code */
+  --ink: #dcd8ea;
+  --dim: #5d5775;
+
+  --desktop: #07060b;
+  --muted: #8f89a6;
+  --paper: var(--field);
+  --accent: #8fd8b0;
+  --error: #ff7a7a;
+  --error-bg: #2a1016;
+  --warn-bg: #262212;
+  --ok: #7fd89a;
+  --hl: #3d3a12;
+
+  --raised: inset -1px -1px var(--dark), inset 1px 1px var(--hi), inset -2px -2px var(--shade), inset 2px 2px var(--lite);
+  --pressed: inset -1px -1px var(--hi), inset 1px 1px var(--dark), inset -2px -2px var(--lite), inset 2px 2px var(--shade);
+  --sunken: inset -1px -1px var(--hi), inset 1px 1px var(--shade), inset -2px -2px var(--lite), inset 2px 2px var(--dark);
+  color-scheme: dark;
+}
+
+/* ------------------------------------------------------------- type */
+
+body, .title-bar, .window, button, input, label, legend, li[role=tab], option, select, table, textarea, .lede {
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+body { color: var(--ink); font-size: 12px; }
+.window, button, input, label, legend, li[role=tab], option, select, table, textarea { font-size: 12px; }
+.lede { font-size: 14px; }
+.lede code { font-size: 12px; }
+code, code *, .mono, pre, .snippet, .cmd, .log, .where { font-family: var(--mono); -webkit-font-smoothing: antialiased; }
+
+/* ------------------------------------------------------------- windows */
+
+/* The desktop: a tiled starfield (textures/stars.jpg), at its own pixel size. */
+body { background: #000 url(textures/stars.jpg) 0 0 / 144px 144px repeat; }
+.window {
+  background: var(--face);
+  color: var(--ink);
+  box-shadow: inset -1px -1px var(--dark), inset 1px 1px var(--lite), inset -2px -2px var(--shade), inset 2px 2px var(--hi);
+}
+.title-bar { background: linear-gradient(90deg, #100b33, #45368c); }
+.title-bar.inactive { background: linear-gradient(90deg, #1c1a27, #403c52); }
+.title-bar-text, .title-bar-status { color: #fff; text-shadow: 0 1px 1px #000, 0 0 3px rgba(0, 0, 0, 0.8); }
+.title-bar-text { font-weight: 700; letter-spacing: 0.02em; }
+
+/* ------------------------------------------------------------- controls */
+
+button, input[type=reset], input[type=submit] {
+  background: var(--face);
+  color: var(--ink);
+  text-shadow: none;
+  box-shadow: var(--raised);
+}
+button:not(:disabled):active, input[type=reset]:not(:disabled):active, input[type=submit]:not(:disabled):active {
+  box-shadow: var(--pressed);
+  text-shadow: none;
+  transform: translate(1px, 1px);
+}
+button[aria-pressed=true] { box-shadow: var(--pressed); background: var(--lite); }
+button:focus, input[type=reset]:focus, input[type=submit]:focus { outline-color: var(--muted); }
+:disabled, :disabled + label, input[readonly], input[readonly] + label { color: var(--dim); }
+:disabled + label, button:disabled, input[type=reset]:disabled, input[type=submit]:disabled { text-shadow: none; }
+
+input[type=email], input[type=number], input[type=password], input[type=search], input[type=tel], input[type=text], input[type=url], select, textarea {
+  background-color: var(--field);
+  color: var(--ink);
+  box-shadow: var(--sunken);
+}
+input:read-only, input:disabled, textarea:disabled { background-color: var(--face) !important; }
+select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='17'%3E%3Cpath fill='%23000000' d='M0 0h16v17H0z'/%3E%3Cpath fill='%232c2840' d='M0 0h15v16H0z'/%3E%3Cpath fill='%230a0912' d='M1 1h14v15H1z'/%3E%3Cpath fill='%234b4566' d='M1 1h13v14H1z'/%3E%3Cpath fill='%2317142a' d='M2 2h12v13H2z'/%3E%3Cpath fill='%23dcd8ea' d='M4 6h7v1h-1v1H9v1H8v1H7V9H6V8H5V7H4z'/%3E%3C/svg%3E"); }
+select:active { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='17'%3E%3Cpath fill='%234b4566' d='M0 0h16v17H0z'/%3E%3Cpath fill='%2317142a' d='M1 1h14v15H1z'/%3E%3Cpath fill='%23dcd8ea' d='M4 6h7v1h-1v1H9v1H8v1H7V9H6V8H5V7H4z'/%3E%3C/svg%3E"); }
+select:focus { background-color: #1d4337; color: #fff; }
+select:focus option, option { background-color: var(--field); color: var(--ink); }
+optgroup { background: var(--face); color: var(--muted); }
+input[type=color] { background: var(--face); border: 0; box-shadow: var(--raised); }
+
+input[type=checkbox] + label::before { background: var(--field); box-shadow: var(--sunken); }
+input[type=checkbox]:active + label::before, input[type=checkbox][disabled] + label::before { background: var(--face); }
+input[type=checkbox]:checked + label::after { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7'%3E%3Cpath fill='%23dcd8ea' d='M7 0H6v1H5v1H4v1H3v1H2V3H1V2H0v3h1v1h1v1h1V6h1V5h1V4h1V3h1V0z'/%3E%3C/svg%3E"); }
+input[type=checkbox][disabled]:checked + label::after { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7'%3E%3Cpath fill='%235d5775' d='M7 0H6v1H5v1H4v1H3v1H2V3H1V2H0v3h1v1h1v1h1V6h1V5h1V4h1V3h1V0z'/%3E%3C/svg%3E"); }
+input[type=checkbox]:focus + label { outline-color: var(--muted); }
+
+input[type=range]::-webkit-slider-thumb { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='21'%3E%3Cpath fill='%234b4566' d='M0 0v16h2v2h2v2h1v-1H3v-2H1V1h9V0z'/%3E%3Cpath fill='%232c2840' d='M1 1v15h1v1h1v1h1v1h2v-1h1v-1h1v-1h1V1z'/%3E%3Cpath fill='%230a0912' d='M9 1h1v15H8v2H6v2H5v-1h2v-2h2z'/%3E%3Cpath fill='%23000000' d='M10 0h1v16H9v2H7v2H5v1h1v-2h2v-2h2z'/%3E%3C/svg%3E"); }
+input[type=range]::-moz-range-thumb { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='21'%3E%3Cpath fill='%234b4566' d='M0 0v16h2v2h2v2h1v-1H3v-2H1V1h9V0z'/%3E%3Cpath fill='%232c2840' d='M1 1v15h1v1h1v1h1v1h2v-1h1v-1h1v-1h1V1z'/%3E%3Cpath fill='%230a0912' d='M9 1h1v15H8v2H6v2H5v-1h2v-2h2z'/%3E%3Cpath fill='%23000000' d='M10 0h1v16H9v2H7v2H5v1h1v-2h2v-2h2z'/%3E%3C/svg%3E"); }
+input[type=range]::-webkit-slider-runnable-track {
+  background: var(--dark);
+  border-bottom-color: var(--shade);
+  border-right-color: var(--shade);
+  box-shadow: 1px 0 0 var(--hi), 1px 1px 0 var(--hi), 0 1px 0 var(--hi), -1px 0 0 var(--lite), -1px -1px 0 var(--lite), 0 -1px 0 var(--lite), -1px 1px 0 var(--hi), 1px -1px var(--lite);
+}
+input[type=range]::-moz-range-track { background: var(--dark); }
+
+fieldset { border-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='5'%3E%3Cpath fill='%234b4566' d='M0 0h5v5H0V2h2v1h1V2H0'/%3E%3Cpath fill='%230a0912' d='M0 0h4v4H0V1h1v2h2V1H0'/%3E%3C/svg%3E") 2; }
+legend { background: var(--face); color: var(--ink); }
+a { color: var(--accent); }
+a:focus { outline-color: var(--accent); }
+summary:focus { outline-color: var(--muted); }
+
+table, .sunken-panel { background-color: transparent; color: var(--ink); }
+table > thead > tr > * { background: var(--face); box-shadow: var(--raised); }
+table > tbody > tr.highlighted { background-color: #1d4337; }
+pre { background: var(--field); box-shadow: var(--sunken); color: var(--ink); }
+
+.status-bar-field { box-shadow: inset -1px -1px var(--lite), inset 1px 1px var(--shade); }
+
+menu[role=tablist] > li {
+  background: var(--face);
+  box-shadow: inset -1px 0 var(--dark), inset 1px 1px var(--lite), inset -2px 0 var(--shade), inset 2px 2px var(--hi);
+}
+menu[role=tablist] > li[aria-selected=true] { background-color: var(--face); }
+menu[role=tablist] > li > a { color: var(--ink); }
+menu[role=tablist] > li[aria-selected=false] > a { color: var(--muted); }
+menu[role=tablist] > li > a:focus { outline-color: var(--muted); }
+
+/* ------------------------------------------------------------- scroll bars */
+
+::-webkit-scrollbar-corner { background: var(--face); }
+::-webkit-scrollbar-track { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Cpath fill='%2317142a' d='M0 0h2v2H0z'/%3E%3Cpath fill='%232c2840' d='M1 0H0v1h1v1h1V1H1z'/%3E%3C/svg%3E"); }
+::-webkit-scrollbar-thumb { background-color: var(--face); box-shadow: var(--raised); }
+::-webkit-scrollbar-button:vertical:start { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='17'%3E%3Cpath fill='%23000000' d='M0 0h16v17H0z'/%3E%3Cpath fill='%232c2840' d='M0 0h15v16H0z'/%3E%3Cpath fill='%230a0912' d='M1 1h14v15H1z'/%3E%3Cpath fill='%234b4566' d='M1 1h13v14H1z'/%3E%3Cpath fill='%2317142a' d='M2 2h12v13H2z'/%3E%3Cpath fill='%23dcd8ea' d='M7 6h1v1h1v1h1v1h1v1H4V9h1V8h1V7h1z'/%3E%3C/svg%3E"); }
+::-webkit-scrollbar-button:vertical:end { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='17'%3E%3Cpath fill='%23000000' d='M0 0h16v17H0z'/%3E%3Cpath fill='%232c2840' d='M0 0h15v16H0z'/%3E%3Cpath fill='%230a0912' d='M1 1h14v15H1z'/%3E%3Cpath fill='%234b4566' d='M1 1h13v14H1z'/%3E%3Cpath fill='%2317142a' d='M2 2h12v13H2z'/%3E%3Cpath fill='%23dcd8ea' d='M4 6h7v1h-1v1H9v1H8v1H7V9H6V8H5V7H4z'/%3E%3C/svg%3E"); }
+::-webkit-scrollbar-button:horizontal:start { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='17'%3E%3Cpath fill='%23000000' d='M0 0h16v17H0z'/%3E%3Cpath fill='%232c2840' d='M0 0h15v16H0z'/%3E%3Cpath fill='%230a0912' d='M1 1h14v15H1z'/%3E%3Cpath fill='%234b4566' d='M1 1h13v14H1z'/%3E%3Cpath fill='%2317142a' d='M2 2h12v13H2z'/%3E%3Cpath fill='%23dcd8ea' d='M8 4h1v7H8v-1H7V9H6V8H5V7h1V6h1V5h1z'/%3E%3C/svg%3E"); }
+::-webkit-scrollbar-button:horizontal:end { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='17'%3E%3Cpath fill='%23000000' d='M0 0h16v17H0z'/%3E%3Cpath fill='%232c2840' d='M0 0h15v16H0z'/%3E%3Cpath fill='%230a0912' d='M1 1h14v15H1z'/%3E%3Cpath fill='%234b4566' d='M1 1h13v14H1z'/%3E%3Cpath fill='%2317142a' d='M2 2h12v13H2z'/%3E%3Cpath fill='%23dcd8ea' d='M6 4h1v1h1v1h1v1h1v1H9v1H8v1H7v1H6z'/%3E%3C/svg%3E"); }
+
+/* ------------------------------------------------------------- the lab's own parts */
+
+.stage { background: var(--shade); box-shadow: var(--sunken); }
+.view figcaption { background: rgba(12, 11, 20, 0.85); color: var(--ink); }
+.note { border-color: #6a5d22; color: #e8dca0; }
+.problem.warn { border-color: #6a5d22; }
+.problem.warn h3 { color: #e8d27a; }
+pre.snippet, .cmd, .log { border-color: var(--lite); }
+pre.snippet .ln::before { color: var(--dim); }
+pre.snippet .ln.bad { background: #4a1820; }
+#chart { box-shadow: var(--sunken); }
+#chart .biomass, .key.biomass { stroke: #6fcf8f; border-color: #6fcf8f; }
+#chart .parts, .key.parts { stroke: #b4a6ff; border-color: #b4a6ff; }
+#chart .now { stroke: #ff6b6b; }
+#chart .mature { stroke: var(--dim); }
+.knob, .changes-table td { border-bottom-color: var(--lite); }
+.lab-knob .name small { color: var(--muted); }
+ul.uses-list code.line { color: var(--ink); }
+.plant-state { color: #ffb060; }
+#rec.on { color: #ff6b6b; }
+
+/* A margin of sky around the window. */
+body { padding: 28px; }
+@media (min-width: 1100px) {
+  body { padding: 28px 36px; }
+  .lab { height: calc(100vh - 56px); }
+  .view canvas { width: min(100%, calc((100vh - 330px) * 4 / 3)); }
+}
+@media (max-width: 560px) { body { padding: 0; } }
+
+/* Fullscreen (lab-fullscreen.js): the picture on black, its buttons faint until you reach for them.
+   .filled is the same, filling the window, when the browser won't go fullscreen. */
+.stage:fullscreen, .stage.filled {
+  background: #000; box-shadow: none; padding: 0; margin: 0; border: 0;
+  display: flex; align-items: center; justify-content: center; gap: 0;
+}
+.stage.filled { position: fixed; inset: 0; z-index: 1000; width: auto; height: auto; max-height: none; }
+html.picture-full { overflow: hidden; }
+.stage:is(:fullscreen, .filled) .view { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; margin: 0; }
+.stage:is(:fullscreen, .filled) .view canvas { max-width: none; max-height: none; margin: 0; }
+.stage:is(:fullscreen, .filled) .view figcaption { display: none; }
+.stage:is(:fullscreen, .filled) .view-tools { position: absolute; opacity: 0.2; transition: opacity 0.2s; top: 10px; right: 10px; }
+.stage:is(:fullscreen, .filled) .view-tools:hover, .stage:is(:fullscreen, .filled) .view-tools:focus-within { opacity: 1; }
+.stage:is(:fullscreen, .filled) .stale { position: absolute; bottom: 10px; right: 10px; }

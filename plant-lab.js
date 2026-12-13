@@ -3,6 +3,7 @@
 // worker, and the page stays up to tell you what went wrong and where.
 
 import { TOPICS, ENUMS } from './plant-lab-guide.js';
+import { setupFullscreen } from './lab-fullscreen.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,8 +28,8 @@ const SOURCE_FILES = ['src/model/plant.js', 'src/model/parts.js', 'src/model/tur
 // ------------------------------------------------------------------ settings
 
 const DEFAULTS = {
-  library: null, plant: null, file: null, age: null,
-  draw: 'solids', lineWidth: 1, gradient: 0, bg: '#ffffff', rotation: { x: 0, y: 0, z: 0 }, zoom: 1, pan: { x: 0, y: 0 }, fit: 'age', size: '640x480',
+  library: null, plant: null, file: null, age: null, showInfo: false,
+  draw: 'solids', lineWidth: 1, gradient: 0, bg: '#000000', rotation: { x: 0, y: 0, z: 0 }, zoom: 1, pan: { x: 0, y: 0 }, fit: 'age', size: '640x480',
   overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24, paintOrder: 'engine', paintSeconds: 6, spinSpeed: 45, shapes: 'all', highlight: '#ff0000', highlightOn: true, pngScale: 1, smooth: false, hiddenParts: [], videoFormat: 'prores', videoHold: 2,
   overrides: {}, views: {}, snapSaved: {}, tab: 'pipeline', editor: 'vscode', compare: false, timeout: 10,
 };
@@ -54,6 +55,13 @@ let S = (() => {
     }
     delete saved.gradients;
     delete saved.saveFile; // "Save as" into a .pla is gone: plants are snapshots now
+    // The default background went from white to black: views that only had the old
+    // default get the new one. Plant files keep whatever background they saved.
+    if (!saved.blackDefault) {
+      if (saved.bg === '#ffffff' && saved.library !== 'plants/') saved.bg = '#000000';
+      for (const [key, view] of Object.entries(saved.views ?? {})) if (view?.bg === '#ffffff' && !key.startsWith('plants/')) view.bg = '#000000';
+      saved.blackDefault = true;
+    }
     return { ...structuredClone(DEFAULTS), ...saved, rotation: { ...DEFAULTS.rotation, ...saved.rotation }, pan: { ...DEFAULTS.pan, ...saved.pan }, overgrowth: { ...DEFAULTS.overgrowth, ...saved.overgrowth } };
   } catch {
     return structuredClone(DEFAULTS);
@@ -320,11 +328,14 @@ function buildJob() {
     age: Math.min(S.age ?? maturity(), lastDay()),
     overgrowth: { ...S.overgrowth }, draw: S.draw, lineWidth: S.lineWidth, gradient: S.gradient,
     rotation: { ...S.rotation }, width, height, fit: S.fit, zoom: S.zoom, pan: { ...S.pan }, bg: S.bg, shapes: S.shapes, smooth: S.smooth, hidden: [...S.hiddenParts],
+    paint: painted == null ? null : { fraction: painted, order: S.paintOrder },
   };
 }
 const jobKey = (job) => JSON.stringify(job);
 
 let wantMain = false, mainBusy = false, wantCompare = false, compareBusy = false, playing = false;
+let fullscreen = null; // lab-fullscreen.js, set up with the view buttons
+let painted = null; // a paused ▶ Paint: the fraction of the shapes painted (see paint())
 let lastMainFrame = null, lastCompareFrame = null;
 
 function requestRender() {
@@ -386,8 +397,11 @@ async function pumpCompare() {
 }
 
 function showFrame(canvas, message) {
-  if (canvas.width !== message.width) canvas.width = message.width;
-  if (canvas.height !== message.height) canvas.height = message.height;
+  if (canvas.width !== message.width || canvas.height !== message.height) {
+    canvas.width = message.width;
+    canvas.height = message.height;
+    if (canvas.isConnected) fullscreen?.size();
+  }
   const data = new Uint8ClampedArray(message.pixels);
   canvas.getContext('2d').putImageData(new ImageData(data, message.width, message.height), 0, 0);
 }
@@ -479,6 +493,8 @@ function setAge(day) {
 $('age').addEventListener('input', (event) => setAge(Number(event.target.value)));
 $('ageNumber').addEventListener('change', (event) => setAge(Number(event.target.value)));
 
+// ▶ Grow plays day by day from the day shown (from day 0 at the end); ❚❚ pauses on the
+// day it's reached, and ▶ carries on from there.
 async function play() {
   if (playing) {
     main.endPlay();
@@ -487,17 +503,17 @@ async function play() {
   }
   if (!main.alive || !baseValues) return;
   playing = 'grow';
-  $('play').textContent = '■ Stop';
+  showPlayButtons();
   const job = buildJob();
   job.from = job.age >= lastDay() ? 0 : job.age;
   job.fps = S.fps;
   if (spinning) job.spin = S.spinSpeed;
-  const recording = await recorder.begin('grow', S.fps);
+  await recorder.begin();
   try {
     await main.call('play', job, {
       onFrame: (message) => {
         showFrame($('canvas'), message);
-        recorder.add(message);
+        recorder.addFor(message, 1 / S.fps); // a day lasts 1/fps seconds in the video too
         S.age = message.stats.day;
         if (message.rotationX != null) S.rotation.x = message.rotationX;
         syncAge();
@@ -509,8 +525,7 @@ async function play() {
     engineFailed(error, 'main');
   } finally {
     playing = false;
-    if (recording) recorder.end('grow');
-    $('play').textContent = '▶ Grow';
+    showPlayButtons();
     save();
     renderProblems();
     requestCompare();
@@ -519,31 +534,38 @@ async function play() {
 $('play').addEventListener('click', play);
 
 // Paints the current day's picture shape by shape (see paintShapes in the worker).
+// ❚❚ pauses part-way, and the plant stays painted that far (painted, a fraction of its
+// shapes) while you turn it, spin it or grow it, until ▶ carries on or ■ shows it whole.
 async function paint() {
+  if (playing === 'paint') { main.endPlay(); return; } // pause
   if (playing) {
     main.endPlay();
-    if (playing !== 'paint') setTimeout(paint);
+    setTimeout(paint);
     return;
   }
   if (!main.alive || !baseValues) return;
   playing = 'paint';
-  $('paint').textContent = '■ Stop';
+  showPlayButtons();
+  const recording = await recorder.begin();
   const job = buildJob();
+  job.paint = null;
   job.order = S.paintOrder;
   job.seconds = S.paintSeconds;
   job.highlight = S.highlightOn ? S.highlight : null;
-  const recording = await recorder.begin('paint', 60);
+  job.start = painted ?? 0;
+  job.fps = recording ? VIDEO_FPS : 60;
   const readout = $('paintReadout');
-  let finished = false;
+  let finished = false, progress = painted ?? 0, last = null;
   try {
     const message = await main.call('paint', job, {
       onFrame: (frame) => {
         recorder.add(frame);
         showFrame($('canvas'), frame);
-        const p = frame.paint;
+        const p = last = frame.paint;
+        progress = p.total ? p.done / p.total : 1;
         const order = p.order === 'walk' ? 'walk order' : p.sorted ? 'back to front' : 'walk order (this mode doesn\'t sort)';
-        const last = p.last ? ` · last: ${p.last.kind}${p.last.object ? ` of ${p.last.object}` : ''}, z ${fmt.format(p.last.z)}` : '';
-        readout.textContent = `${p.done.toLocaleString()} of ${p.total.toLocaleString()} shapes, ${order}${last}`;
+        const shape = p.last ? ` · last: ${p.last.kind}${p.last.object ? ` of ${p.last.object}` : ''}, z ${fmt.format(p.last.z)}` : '';
+        readout.textContent = `${p.done.toLocaleString()} of ${p.total.toLocaleString()} shapes, ${order}${shape}`;
         setStatus(`Painting… ${p.total - p.lines} triangles, ${p.lines} lines`);
       },
     });
@@ -553,51 +575,94 @@ async function paint() {
     engineFailed(error, 'main');
   } finally {
     playing = false;
-    if (recording) recorder.end('paint');
-    $('paint').textContent = '▶ Paint';
-    if (!finished) readout.textContent = '';
+    painted = finished || progress >= 1 || progress <= 0 ? null : progress;
+    if (painted != null && last) readout.textContent = `Paused at ${last.done.toLocaleString()} of ${last.total.toLocaleString()} shapes. ▶ Resume carries on, ■ shows the whole plant.`;
+    else if (!finished) readout.textContent = '';
+    showPlayButtons();
     renderProblems();
-    requestRender(); // back to the normal picture and stats
+    requestRender(); // the normal picture (painted this far, if paused) and its stats
   }
+}
+// ■: forget a paused paint and show the whole plant.
+function unpaint() {
+  if (playing === 'paint') main.endPlay();
+  painted = null;
+  $('paintReadout').textContent = '';
+  showPlayButtons();
+  requestRender();
+}
+$('paintClear').addEventListener('click', unpaint);
+showPlayButtons();
+
+function showPlayButtons() {
+  $('play').textContent = playing === 'grow' ? '❚❚ Pause' : '▶ Grow';
+  $('play').title = playing === 'grow' ? 'Pause on this day; ▶ Grow carries on from it' : 'Grow day by day from the day shown (from day 0 if it\'s the last)';
+  $('paint').textContent = playing === 'paint' ? '❚❚ Pause' : painted != null ? '▶ Resume' : '▶ Paint';
+  $('paint').title = playing === 'paint' ? 'Pause here; the plant stays painted this far while you turn, spin or grow it' : painted != null ? 'Carry on painting from where it paused' : 'Paint this day\'s picture one shape at a time';
+  $('paintClear').hidden = painted == null && playing !== 'paint';
 }
 $('paint').addEventListener('click', paint);
 // ------------------------------------------------------------------ recording video
 
-// With ● Rec on, the next ▶ Grow, Spin or ▶ Paint is recorded: each frame the picture
-// shows is sent to the lab server, which pipes it into ffmpeg (tools/plant-lab.mjs, the
-// same settings as tools/render-video.mjs). It stops when that animation stops.
-const SPIN_VIDEO_FPS = 30;
+// ● Rec records a session: armed, the video starts with the next ▶ Grow, ▶ Paint or Spin,
+// and every one after adds to it, so pausing is a cut. Between them you can turn the
+// plant, change knobs or switch what's playing; ■ Finish ends the video. Each frame the
+// picture shows is sent to the lab server, which pipes it into ffmpeg (tools/plant-lab.mjs,
+// the same settings as tools/render-video.mjs). Everything is timed at VIDEO_FPS: Paint
+// and Spin make one frame per video frame while recording, and each day of Grow is held
+// for as many frames as it's on screen.
+const VIDEO_FPS = 60;
 const recorder = {
-  armed: false, id: null, owner: null, file: '', frames: 0, size: null, queue: Promise.resolve(), failed: null,
-  async begin(owner, fps) {
-    if (!this.armed || this.id) return false;
+  armed: false, id: null, file: '', frames: 0, size: null, queue: Promise.resolve(), failed: null, starting: null, owed: 0,
+  async begin() {
+    if (this.id) return true;
+    if (!this.armed) return false;
+    if (this.starting) return this.starting;
     if (!root) { this.note('Recording needs the lab server (node tools/plant-lab.mjs).', true); return false; }
     const [width, height] = S.size.split('x').map(Number);
-    const name = `${S.plant}-${owner}-${S.draw}`;
-    try {
-      const out = await post('/lab/video/start', { name, width, height, fps, format: S.videoFormat, scale: S.pngScale, hold: S.videoHold });
-      Object.assign(this, { id: out.id, owner, file: out.file, frames: 0, size: `${width}x${height}`, queue: Promise.resolve(), failed: null });
-      this.armed = false;
-      this.show();
-      return true;
-    } catch (error) {
-      this.note(`Couldn't start recording: ${error.message}`, true);
-      return false;
-    }
+    this.starting = (async () => {
+      try {
+        const out = await post('/lab/video/start', { name: `${S.plant}-${S.draw}`, width, height, fps: VIDEO_FPS, format: S.videoFormat, scale: S.pngScale, hold: S.videoHold });
+        Object.assign(this, { id: out.id, file: out.file, frames: 0, size: `${width}x${height}`, queue: Promise.resolve(), failed: null, owed: 0, armed: false });
+        this.show();
+        return true;
+      } catch (error) {
+        this.note(`Couldn't start recording: ${error.message}`, true);
+        return false;
+      } finally {
+        this.starting = null;
+      }
+    })();
+    return this.starting;
   },
-  add(frame) {
-    if (!this.id) return;
-    if (`${frame.width}x${frame.height}` !== this.size) { this.end(this.owner); return; }
+  add(frame, copies = 1) {
+    if (!this.id || copies < 1) return;
+    if (`${frame.width}x${frame.height}` !== this.size) {
+      this.note('The picture size changed, so the video was finished.', true);
+      this.finish();
+      return;
+    }
     const id = this.id, bytes = frame.pixels.slice(0); // the picture keeps its own copy
-    this.frames++;
-    this.queue = this.queue.then(() => this.failed || fetch(`/lab/video/frame?id=${id}`, { method: 'POST', body: bytes })
-      .then(async (response) => { if (!response.ok) this.failed = new Error(await response.text()); }));
+    this.frames += copies;
+    for (let k = 0; k < copies; k++) {
+      this.queue = this.queue.then(() => this.failed || fetch(`/lab/video/frame?id=${id}`, { method: 'POST', body: bytes })
+        .then(async (response) => { if (!response.ok) this.failed = new Error(await response.text()); }));
+    }
     this.show();
   },
-  async end(owner) {
-    if (!this.id || owner !== this.owner) return;
+  // A frame that stays on screen for this many seconds.
+  addFor(frame, seconds) {
+    if (!this.id) return;
+    this.owed += seconds * VIDEO_FPS;
+    const copies = Math.floor(this.owed + 1e-9);
+    this.owed -= copies;
+    this.add(frame, copies);
+  },
+  async finish() {
+    if (!this.id) return;
     const id = this.id;
     this.id = null;
+    this.show();
     this.note(`Finishing ${this.file}…`);
     await this.queue;
     try {
@@ -613,8 +678,12 @@ const recorder = {
   show() {
     const button = $('rec');
     button.classList.toggle('on', this.armed || !!this.id);
-    button.textContent = this.id ? `● ${this.frames} frames` : this.armed ? '● Armed' : '● Rec';
-    button.title = this.id ? 'Recording: stops when the animation stops' : this.armed ? 'The next ▶ Grow, Spin or ▶ Paint will be recorded; click to cancel' : 'Record the next ▶ Grow, Spin or ▶ Paint as a video';
+    const seconds = fmt.format(this.frames / VIDEO_FPS);
+    button.textContent = this.id ? `■ Finish (${seconds} s)` : this.armed ? '● Armed' : '● Rec';
+    button.title = this.id ? `Recording, ${this.frames} frames so far: ▶ Grow, ▶ Paint and Spin add to it, pausing cuts. Click to finish the video.`
+      : this.armed ? 'The video starts with the next ▶ Grow, ▶ Paint or Spin; click to cancel'
+      : 'Record ▶ Grow, ▶ Paint and Spin into one video, cutting wherever you pause';
+    if (this.id) this.note(`Recording ${this.file}: ${this.frames} frames, ${seconds} s. Pause, change things, play again; ■ Finish ends it.`);
   },
   note(text, bad = false, file = null) {
     const out = $('recNote');
@@ -628,13 +697,10 @@ async function post(url, body) {
   return response.json();
 }
 $('rec').addEventListener('click', () => {
-  if (recorder.id) { // stop whatever is being recorded
-    if (recorder.owner === 'spin') stopSpin(); else main.endPlay();
-    return;
-  }
+  if (recorder.id) { recorder.finish(); return; }
   recorder.armed = !recorder.armed;
   recorder.show();
-  if (recorder.armed) recorder.note('Armed: press ▶ Grow, Spin or ▶ Paint to record it.');
+  recorder.note(recorder.armed ? 'Armed: the video starts with the next ▶ Grow, ▶ Paint or Spin. Pausing cuts; ■ Finish ends it.' : 'Cancelled.');
 });
 $('videoFormat').value = S.videoFormat;
 $('videoFormat').addEventListener('change', (event) => { S.videoFormat = event.target.value; save(); });
@@ -736,16 +802,18 @@ async function spin() {
   if (spinning) { stopSpin(); return; }
   spinning = true;
   const button = document.querySelector('[data-view="spin"]');
-  button.textContent = '■ Spin';
+  button.textContent = '❚❚ Spin';
   button.setAttribute('aria-pressed', 'true');
-  const recording = await recorder.begin('spin', SPIN_VIDEO_FPS);
+  await recorder.begin();
   let last = performance.now();
   while (spinning) {
     await new Promise(requestAnimationFrame);
     const now = performance.now();
+    // Recording: one frame per video frame, in real time, so what you watch is the video.
+    if (recorder.id && now - last < 1000 / VIDEO_FPS - 2) continue;
     // Recording turns by a fixed step a frame, so the video spins evenly however long
     // each frame took to draw.
-    const seconds = recording ? 1 / SPIN_VIDEO_FPS : Math.min(0.1, (now - last) / 1000);
+    const seconds = recorder.id ? 1 / VIDEO_FPS : Math.min(0.1, (now - last) / 1000);
     last = now;
     if (playing || !main.alive || !baseValues) continue; // ▶ Grow spins it, ▶ Paint holds still
     S.rotation.x = wrapFloat(S.rotation.x + S.spinSpeed * seconds);
@@ -767,12 +835,11 @@ async function spin() {
 
 function stopSpin() {
   if (!spinning) return;
-  recorder.end('spin');
   spinning = false;
   const button = document.querySelector('[data-view="spin"]');
   button.textContent = 'Spin';
   button.setAttribute('aria-pressed', 'false');
-  S.rotation.x = Math.round(S.rotation.x);
+  if (!recorder.id) S.rotation.x = Math.round(S.rotation.x); // recording: no jump at the cut
   viewChanged();
 }
 
@@ -877,11 +944,12 @@ document.querySelector('.view-tools').addEventListener('click', (event) => {
   else if (action === 'png') savePng();
   else if (action === 'copy') copyPng();
 });
+fullscreen = setupFullscreen($('stage'), $('fullscreen'));
 
 document.addEventListener('keydown', (event) => {
   if (event.target.closest('input, select, textarea, [contenteditable]') || event.metaKey || event.ctrlKey) return;
   const keys = { ArrowLeft: () => turn(-15), ArrowRight: () => turn(15), ArrowUp: () => turn(0, -15), ArrowDown: () => turn(0, 15),
-    '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(0.8), 0: resetView, s: spin };
+    '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(0.8), 0: resetView, s: spin, f: () => fullscreen.toggle() };
   if (keys[event.key]) {
     event.preventDefault();
     keys[event.key]();
@@ -1330,14 +1398,23 @@ function renderPanel() {
     return;
   }
   const topic = TOPICS.find((t) => t.id === S.tab) ?? TOPICS[0];
-  const parts = [h('div', { class: 'lede', html: topic.lede })];
+  // The tab's explanation stays folded away behind ⓘ (one switch for every tab).
+  const info = h('button', {
+    class: 'info-toggle', 'aria-pressed': String(S.showInfo), title: S.showInfo ? 'Hide the explanation' : 'What this tab is about, and how the knobs work',
+    onclick: () => { S.showInfo = !S.showInfo; save(); renderPanel(); },
+  }, S.showInfo ? 'ⓘ Hide info' : 'ⓘ Info');
+  const parts = [h('div', { class: 'info-row' }, info)];
+  if (S.showInfo) {
+    parts.push(h('div', { class: 'lede', html: topic.lede }));
+    if (topic.featured || (TOPIC_LAB_KNOBS[topic.id] ?? []).length) parts.push(h('p', { class: 'muted' },
+      'Knob changes apply to this plant only and stay in this browser until you save (Changes tab). Hover a name for its description; "code" shows where it\'s read.'));
+  }
 
   const labKeys = TOPIC_LAB_KNOBS[topic.id] ?? [];
   if (topic.featured || labKeys.length) {
     const box = h('fieldset', {}, h('legend', {}, 'Knobs'));
     if (!baseValues) box.append(h('p', { class: 'muted' }, 'Knobs appear once the engine has loaded the plant.'));
     else {
-      box.append(h('p', { class: 'muted' }, `Changes apply to ${S.plant} only and stay in this browser until you save (Changes tab). Hover a name for its description; "code" shows where it's read.`));
       for (const key of labKeys) box.append(labKnob(key));
       for (const id of topic.featured ?? []) if (fieldById.has(id)) box.append(paramKnob(fieldById.get(id)));
       const featured = new Set(topic.featured ?? []);
@@ -1480,7 +1557,8 @@ async function openFile(file) {
     for (const store of [S.overrides, S.views, S.snapSaved]) { if (legacy in store) store[key] = store[legacy]; delete store[legacy]; }
   }
   const fresh = fileState(opened);
-  const keepEdits = S.snapSaved[key] !== undefined && browserState(key) !== S.snapSaved[key];
+  let keepEdits = S.snapSaved[key] !== undefined && browserState(key) !== S.snapSaved[key];
+  if (keepEdits && browserState(key) === fresh) { S.snapSaved[key] = fresh; keepEdits = false; }
   if (!keepEdits) {
     S.overrides[key] = structuredClone(opened.overrides);
     S.views[key] = { ...viewDefaults(), ...pick(flatSettings(opened.settings), VIEW_KEYS) };
@@ -1488,7 +1566,7 @@ async function openFile(file) {
   }
   Object.assign(S, { ...viewDefaults(), ...structuredClone(S.views[key]) });
   if (!keepEdits && !same) Object.assign(S, pick(flatSettings(opened.settings), OUTPUT_KEYS));
-  if (!same) baseValues = null;
+  if (!same) { baseValues = null; painted = null; }
   save();
   syncControls();
   fillPlantList();
@@ -1538,6 +1616,7 @@ function switchPlant(library, plant, { load = true } = {}) {
   S.plant = plant;
   S.file = null;
   opened = null;
+  painted = null;
   Object.assign(S, { ...viewDefaults(), ...structuredClone(S.views[plantKey()] ?? {}) });
   baseValues = null;
   save();
