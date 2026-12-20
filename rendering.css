@@ -1,0 +1,31 @@
+/* Extras for rendering.html, on top of how-plants-grow.css. */
+
+.controls.narrow { max-width: 560px; margin: 0 0 18px; }
+
+pre.tree, pre.mono-box {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--paper);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow: auto;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+  -webkit-font-smoothing: auto;
+}
+pre.tree { max-height: 320px; white-space: pre; }
+pre.mono-box { white-space: pre-wrap; }
+pre.tree .k-internode { color: #006000; }
+pre.tree .k-leaf { color: #2e7d32; }
+pre.tree .k-meristem { color: #8a6d00; }
+pre.tree .k-inflorescence { color: #000080; }
+pre.tree .k-flower { color: #8a1d8a; }
+pre.tree .k-fruit { color: #a00000; }
+pre.tree .more { color: var(--muted); }
+
+#walkDepth { height: 90px; }
+#walkDepth .depth { fill: none; stroke: #000080; stroke-width: 1; vector-effect: non-scaling-stroke; }
+#walkDepth .now { stroke: #c00000; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+#walkDepth text { font-size: 10px; fill: #555; }
+
+#pickPlant, #pickParts { cursor: crosshair; }

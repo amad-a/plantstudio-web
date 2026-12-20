@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>From Plant to Pixels</title>
+  <link rel="icon" href="icons/BreederForm_varyColors.png">
+  <link rel="stylesheet" href="vendor/98.css/98.css">
+  <link rel="stylesheet" href="how-plants-grow.css">
+  <link rel="stylesheet" href="rendering.css">
+  <link rel="stylesheet" href="fonts.css">
+</head>
+<body>
+  <header class="intro window">
+    <div class="title-bar"><div class="title-bar-text">From plant to pixels: how PlantStudio draws</div></div>
+    <div class="window-body prose">
+      <p>
+        PlantStudio has no 3D scene and no camera. A grown plant is a <b>tree of parts</b>; a
+        <b>turtle</b> walks that tree, turning and moving as each part tells it, and leaves behind
+        lines and triangles whose corners are already in screen pixels. Those are <b>sorted by
+        depth</b> and <b>rasterized</b> into hard-edged pixels. This page follows one picture
+        through every step. The pictures are drawn live by the program's own engine
+        (<code>src/model/</code>), and every code excerpt is read from the source as it is now.
+      </p>
+      <ol class="toc">
+        <li><a href="#model">The model: a tree of parts</a></li>
+        <li><a href="#placement">Placement: four numbers per plant</a></li>
+        <li><a href="#camera">The turtle is the camera</a></li>
+        <li><a href="#walk">The walk</a></li>
+        <li><a href="#projection">Projection: there isn't one</a></li>
+        <li><a href="#sorting">Recording and sorting</a></li>
+        <li><a href="#raster">Rasterizing</a></li>
+        <li><a href="#several">More than one plant</a></li>
+        <li><a href="#export">The same walk, exported as 3D</a></li>
+      </ol>
+      <p class="note">How the plant grows in the first place is on <a href="how-plants-grow.html">How PlantStudio grows a plant</a>.</p>
+    </div>
+  </header>
+
+  <main>
+    <!-- 1 ---------------------------------------------------------------->
+    <section class="window" id="model">
+      <div class="title-bar"><div class="title-bar-text">1. The model: a tree of parts</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            Growing a plant (<code>nextDay()</code>, once per day of its age) builds a tree. Its
+            spine is a chain of <b>internodes</b>, the stem pieces between leaves. Each internode
+            holds its leaves and two branch slots, and each slot holds a <b>meristem</b> (a bud),
+            another internode (a branch that grew), or an <b>inflorescence</b> carrying
+            <b>flowers and fruit</b>. Nothing in the tree has a position: parts know their size,
+            age, weight and angles, and that's all. Where they end up is worked out fresh every
+            time the plant is drawn.
+          </p>
+        </div>
+        <pre class="code" data-file="src/model/parts.js" data-from="  draw() {"></pre>
+        <div class="demo">
+          <div class="stage"><canvas id="modelCanvas" width="360" height="360"></canvas></div>
+          <div class="controls">
+            <div class="field-row"><label for="modelPlant">Plant</label><select id="modelPlant"></select></div>
+            <div class="field-row"><label for="modelDay">Day</label><input id="modelDay" type="range" min="0" max="100" value="100"><output></output></div>
+            <ul class="stats" id="modelCounts"></ul>
+          </div>
+          <pre class="tree wide" id="modelTree"></pre>
+        </div>
+        <div class="prose">
+          <p>
+            Read the outline top to bottom: an internode, then what hangs off it (indented), then
+            the next internode up the same stem. A branch is an internode in a branch slot, so its
+            own chain is indented under the internode it grew from.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2 ---------------------------------------------------------------->
+    <section class="window" id="placement">
+      <div class="title-bar"><div class="title-bar-text">2. Placement: four numbers per plant</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            Where a plant appears is decided by four things kept on the <code>Plant</code> itself: a
+            <b>base point</b> on the page in millimetres, a <b>drawing scale</b> in pixels per
+            millimetre, and three <b>rotations</b>. The arranging tools in PlantStudio (drag, align,
+            arrange in a row, make the same size) only ever change these. They're saved in the
+            <code>.pla</code> file as the <code>kState</code> lines below, and there's no third
+            coordinate: a plant has no depth position on the page.
+          </p>
+        </div>
+        <pre class="code" data-file="src/model/plant.js" data-from="  constructor(name = '') {" data-to="    this.hidden = false;"></pre>
+        <pre class="code" data-file="src/ui/view.js" data-from="  baseFor(plant) {"></pre>
+        <div class="demo">
+          <div class="stage"><canvas id="placeCanvas" width="420" height="320"></canvas></div>
+          <div class="controls">
+            <div class="field-row"><label for="placePlant">Plant</label><select id="placePlant"></select></div>
+            <div class="field-row"><label for="placeX">Base x</label><input id="placeX" type="range" min="0" max="420" value="210"><output></output></div>
+            <div class="field-row"><label for="placeY">Base y</label><input id="placeY" type="range" min="0" max="320" value="300"><output></output></div>
+            <div class="field-row"><label for="placeScale">Drawing scale</label><input id="placeScale" type="range" min="10" max="200" value="100"><output></output></div>
+            <div class="field-row"><label for="placeRX">X rotation</label><input id="placeRX" type="range" min="-180" max="180" value="0"><output></output></div>
+            <div class="field-row"><label for="placeRY">Y rotation</label><input id="placeRY" type="range" min="-180" max="180" value="0"><output></output></div>
+            <div class="field-row"><label for="placeRZ">Z rotation</label><input id="placeRZ" type="range" min="-180" max="180" value="0"><output></output></div>
+            <pre class="readout mono-box" id="placeState"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 ---------------------------------------------------------------->
+    <section class="window" id="camera">
+      <div class="title-bar"><div class="title-bar-text">3. The turtle is the camera</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            The turtle carries a 3×3 rotation matrix and a point. <code>reset</code> puts the point
+            at the plant's base, in screen pixels, with the matrix level. Screen space is the
+            turtle's space: <b>x</b> to the right, <b>y</b> down, <b>z</b> toward you. The turtle
+            always moves along its own x axis (its heading).
+          </p>
+          <p>
+            <code>Plant.draw</code> then makes all the "camera" there is: a quarter turn,
+            <code>rotateZ(64)</code>, to point the heading up the screen, then the plant's own X, Y
+            and Z rotations. Angles are in 256ths of a turn, so 64 is a right angle. Step through
+            them below: the arrows are the turtle's three axes as they land on the screen.
+          </p>
+        </div>
+        <pre class="code" data-file="src/model/turtle.js" data-from="  reset(options, scale, x, y) {"></pre>
+        <pre class="code" data-file="src/model/plant.js" data-from="  draw(turtle) {"></pre>
+        <div class="demo two">
+          <figure><canvas id="camAxes" width="300" height="300"></canvas><figcaption>The turtle's axes after the chosen step</figcaption></figure>
+          <figure><canvas id="camPlant" width="300" height="300"></canvas><figcaption>The plant drawn with all of them</figcaption></figure>
+        </div>
+        <div class="controls narrow">
+          <div class="field-row"><label for="camPlantSel">Plant</label><select id="camPlantSel"></select></div>
+          <div class="field-row"><label for="camStep">Step</label><input id="camStep" type="range" min="0" max="4" value="4"><output id="camStepOut"></output></div>
+          <div class="field-row"><label for="camX">X rotation</label><input id="camX" type="range" min="-180" max="180" value="30"><output></output></div>
+          <div class="field-row"><label for="camY">Y rotation</label><input id="camY" type="range" min="-180" max="180" value="0"><output></output></div>
+          <div class="field-row"><label for="camZ">Z rotation</label><input id="camZ" type="range" min="-180" max="180" value="0"><output></output></div>
+          <pre class="readout mono-box" id="camMatrix"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 ---------------------------------------------------------------->
+    <section class="window" id="walk">
+      <div class="title-bar"><div class="title-bar-text">4. The walk</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            The <b>traverser</b> walks the tree without recursion. Entering a branch it
+            <code>push</code>es a copy of the turtle's matrix (and turns it by the phyllotaxis angle);
+            leaving, it <code>pop</code>s back, so the turtle is where it was before the branch. Each
+            part's <code>draw()</code> turns and moves the turtle:
+          </p>
+          <ul>
+            <li><b>Stems</b> (<code>drawStemSegment</code>) turn, move forward their length, and
+            leave a <b>line</b> from where the turtle was to where it is.</li>
+            <li><b>3D objects</b> (leaves, petals, fruit sections: <code>Tdo.draw</code>) run each
+            point of their mesh through the turtle's matrix, <code>transform(x, y, z)</code>, and
+            leave <b>triangles</b> made of the moved points.</li>
+          </ul>
+          <p>
+            Scrub through the walk below. The picture shows only what the walk has made so far, in
+            the order it made it (the real picture is sorted first; that's step 6). The graph is the
+            turtle's stack depth at each shape: it climbs into branches and drops back out.
+          </p>
+        </div>
+        <pre class="code" data-file="src/model/parts.js" data-from="  traverseWholePlant(mode) {" data-to="    for (;;) {"></pre>
+        <pre class="code" data-file="src/model/parts.js" data-from="  drawStemSegment(length, width, angleZ, angleY, color, taperIndex, useAmendment = false) {"></pre>
+        <pre class="code" data-file="src/model/turtle.js" data-from="  transform(x, y, z) {"></pre>
+        <pre class="code" data-file="src/model/tdo.js" data-from="  draw(turtle, scale, partID) {"></pre>
+        <div class="demo">
+          <div class="stage"><canvas id="walkCanvas" width="360" height="360"></canvas></div>
+          <div class="controls">
+            <div class="field-row"><label for="walkPlant">Plant</label><select id="walkPlant"></select></div>
+            <div class="field-row"><button id="walkPlay">Play</button><label for="walkStep">Shape</label><input id="walkStep" type="range" min="0" max="100" value="0"><output id="walkStepOut"></output></div>
+            <p class="readout" id="walkReadout"></p>
+          </div>
+          <div class="stage wide"><svg id="walkDepth" viewBox="0 0 600 90" preserveAspectRatio="none" role="img" aria-label="Turtle stack depth for each shape in walk order"></svg></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5 ---------------------------------------------------------------->
+    <section class="window" id="projection">
+      <div class="title-bar"><div class="title-bar-text">5. Projection: there isn't one</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            Every point the turtle hands over already has its screen position: <b>x and y are used
+            as they are</b>. There's no perspective divide, no field of view, nothing gets smaller
+            with distance. That's an orthographic view, like a botanical plate. The third
+            coordinate, z, is real (the plant is fully 3D in the turtle's space) but it's only ever
+            used for sorting.
+          </p>
+          <p>
+            To see the depth the front view throws away, the right-hand picture takes the very same
+            lines and triangles and plots z across instead of x: the plant seen from its side.
+            Turn the plant and watch depth move from one picture to the other.
+          </p>
+        </div>
+        <pre class="code" data-file="src/model/turtle.js" data-from="  transformAndRecord(point, scale) {"></pre>
+        <div class="demo two">
+          <figure><canvas id="orthoFront" width="300" height="300"></canvas><figcaption>What PlantStudio draws: (x, y)</figcaption></figure>
+          <figure><canvas id="orthoSide" width="300" height="300"></canvas><figcaption>The same shapes plotted as (z, y): from the side</figcaption></figure>
+        </div>
+        <div class="controls narrow">
+          <div class="field-row"><label for="orthoPlant">Plant</label><select id="orthoPlant"></select></div>
+          <div class="field-row"><label for="orthoSpin">X rotation</label><input id="orthoSpin" type="range" min="-180" max="180" value="0"><output></output></div>
+          <p class="readout" id="orthoReadout"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6 ---------------------------------------------------------------->
+    <section class="window" id="sorting">
+      <div class="title-bar"><div class="title-bar-text">6. Recording and sorting</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            In <b>Solids</b>, the surface doesn't paint shapes as they arrive. It records each one:
+            its points, colours, which part made it, and two things worked out on the spot. One is
+            <code>zForSorting</code>, the smallest z of its corners. The other is
+            <code>backFacing</code>: whether its corners run clockwise on screen, which picks the
+            front or back colour (a leaf's underside is often paler).
+          </p>
+          <p>
+            <code>finish()</code> then sorts everything back to front with the original's own
+            quicksort, and paints. Each 3D object sorts as <b>one item</b>: its triangles get the
+            object's depth plus a hundredth of their own, so a leaf's triangles stay together
+            instead of interleaving with a neighbour's. Wire frames and boxes skip all of this and
+            paint each shape the moment it arrives.
+          </p>
+        </div>
+        <pre class="code" data-file="src/model/surface.js" data-from="  drawTriangle(a, b, c, partID) {"></pre>
+        <pre class="code" data-file="src/model/surface.js" data-from="  finish() {"></pre>
+        <div class="demo three">
+          <figure><canvas id="sortWalk" width="240" height="240"></canvas><figcaption>Not sorted: walk order</figcaption></figure>
+          <figure><canvas id="sortTri" width="240" height="240"></canvas><figcaption>Sorted triangle by triangle</figcaption></figure>
+          <figure><canvas id="sortTdo" width="240" height="240"></canvas><figcaption>Each 3D object as one item (the original)</figcaption></figure>
+        </div>
+        <div class="controls narrow">
+          <div class="field-row"><label for="sortPlant">Plant</label><select id="sortPlant"></select></div>
+          <div class="field-row"><input type="checkbox" id="sortBack"><label for="sortBack">Paint back faces magenta</label></div>
+          <p class="readout" id="sortReadout"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7 ---------------------------------------------------------------->
+    <section class="window" id="raster">
+      <div class="title-bar"><div class="title-bar-text">7. Rasterizing</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            The pixels come from a small software rasterizer rather than the browser's canvas
+            drawing, because a canvas smooths every edge and the 1990s Windows look depends on hard
+            ones. A triangle is filled one row at a time: for each row, find where it crosses the
+            three edges and fill the <b>span</b> between, a single <code>fill</code> into a
+            <code>Uint32Array</code>. Lines use <b>Bresenham's algorithm</b>, which steps one pixel at
+            a time and picks whichever neighbour stays closest to the true line; wide lines stamp a
+            disc at every step, like a Windows round pen.
+          </p>
+          <p>
+            Below, a 48 × 32 raster blown up ten times. The thin red outlines are the exact shapes;
+            the squares are what the raster made of them.
+          </p>
+        </div>
+        <pre class="code" data-file="src/model/surface.js" data-from="  fillTriangle(ax, ay, bx, by, cx, cy, color) {"></pre>
+        <pre class="code" data-file="src/model/surface.js" data-from="  span(y, x0, x1, value) {"></pre>
+        <div class="demo">
+          <div class="stage"><canvas id="pixCanvas" width="480" height="320"></canvas></div>
+          <div class="controls">
+            <div class="field-row"><button id="pixNew">New shapes</button></div>
+            <div class="field-row"><label for="pixWidth">Line width</label><input id="pixWidth" type="range" min="1" max="8" value="1"><output></output></div>
+            <div class="field-row"><input type="checkbox" id="pixSmooth"><label for="pixSmooth">Smooth lines (not in the original)</label></div>
+            <p class="readout" id="pixReadout"></p>
+          </div>
+        </div>
+        <div class="prose">
+          <p>
+            Every pixel also records <b>which plant</b> and <b>which part</b> painted it last, in two
+            arrays beside the colours (<code>owners</code> and <code>parts</code>). That's how clicking
+            the picture in PlantStudio finds the part under the mouse: no geometry test, just a
+            lookup. Here the part array is drawn in false colour; point at either picture.
+          </p>
+        </div>
+        <div class="demo two">
+          <figure><canvas id="pickPlant" width="300" height="300"></canvas><figcaption>The colours</figcaption></figure>
+          <figure><canvas id="pickParts" width="300" height="300"></canvas><figcaption>The part each pixel belongs to</figcaption></figure>
+        </div>
+        <div class="controls narrow">
+          <div class="field-row"><label for="pickPlantSel">Plant</label><select id="pickPlantSel"></select></div>
+          <p class="readout" id="pickReadout">Point at the plant.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8 ---------------------------------------------------------------->
+    <section class="window" id="several">
+      <div class="title-bar"><div class="title-bar-text">8. More than one plant</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            PlantStudio draws an arrangement one plant at a time, in list order, and each plant is
+            sorted and painted on its own before the next begins. So plants never interleave in
+            depth: whichever comes later covers the earlier one completely, even where one of its
+            leaves should be behind. Plants have no depth position to sort by anyway (step 2).
+          </p>
+          <p>
+            The second mode below is not in the original. It records both plants, gives the second
+            a depth offset, and sorts all their shapes together in one pass, so leaves from the two
+            plants interleave. That one change is most of what it would take to turn an arrangement
+            into a scene.
+          </p>
+        </div>
+        <pre class="code" data-file="src/ui/view.js" data-from="  draw() {"></pre>
+        <div class="demo">
+          <div class="stage"><canvas id="multiCanvas" width="480" height="320"></canvas></div>
+          <div class="controls">
+            <div class="field-row"><label for="multiA">First</label><select id="multiA"></select></div>
+            <div class="field-row"><label for="multiB">Second</label><select id="multiB"></select></div>
+            <div class="field-row"><label for="multiShift">Second's x</label><input id="multiShift" type="range" min="-200" max="200" value="40"><output></output></div>
+            <fieldset>
+              <legend>Drawing</legend>
+              <div class="field-row"><input type="radio" name="multiMode" id="multiSeparate" value="separate" checked><label for="multiSeparate">Each plant on its own (PlantStudio)</label></div>
+              <div class="field-row"><input type="radio" name="multiMode" id="multiMerged" value="merged"><label for="multiMerged">One sort for both</label></div>
+            </fieldset>
+            <div class="field-row"><label for="multiDepth">Second's depth</label><input id="multiDepth" type="range" min="-300" max="300" value="0"><output></output></div>
+            <div class="field-row"><button id="multiSwap">Swap order</button></div>
+            <p class="readout" id="multiReadout"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9 ---------------------------------------------------------------->
+    <section class="window" id="export">
+      <div class="title-bar"><div class="title-bar-text">9. The same walk, exported as 3D</div></div>
+      <div class="window-body">
+        <div class="prose">
+          <p>
+            The full 3D shape is there all along; drawing just flattens it. Exporting to OBJ runs
+            exactly the same turtle walk with an <code>export</code> draw mode: instead of drawing
+            triangles, <code>Tdo.draw</code> hands its moved points to the surface as a mesh, and
+            stems become thin boxes. A 3D program can then light the plant, orbit around it, or set
+            it into a scene with other models.
+          </p>
+        </div>
+        <pre class="code" data-file="src/model/export.js" data-from="export function exportPlantsToObj(plants, materialsFileName) {"></pre>
+        <div class="demo">
+          <pre class="tree" id="objText"></pre>
+          <div class="controls">
+            <div class="field-row"><label for="objPlant">Plant</label><select id="objPlant"></select></div>
+            <p class="readout" id="objReadout"></p>
+            <div class="field-row"><button id="objDownload">Download .obj and .mtl</button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="prose">
+    <p>
+      Pictures and code come from this repository's <code>src/model/</code>, a port of PlantStudio 2.10 by
+      Cynthia F. Kurtz and Paul D. Fernhout (GPL v3 or later). See also
+      <a href="how-plants-grow.html">How PlantStudio grows a plant</a>.
+    </p>
+  </footer>
+
+  <script type="module" src="rendering.js"></script>
+</body>
+</html>
