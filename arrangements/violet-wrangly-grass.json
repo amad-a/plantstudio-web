@@ -1,0 +1,57 @@
+{
+  "format": "plant-arrangement",
+  "version": 1,
+  "saved": "2026-12-13T05:22:31.185Z",
+  "camera": {
+    "mode": "flat",
+    "angle": 0,
+    "zoom": 15.552896901986495,
+    "pan": {
+      "x": -164.8348462877766,
+      "y": 1139.7633683322817
+    },
+    "distance": 800,
+    "rise": 150
+  },
+  "scene": {
+    "size": "960x720",
+    "bg": "#000000",
+    "draw": "frames",
+    "smooth": false
+  },
+  "paint": {
+    "timing": "sequence",
+    "each": "file",
+    "seconds": 4,
+    "gap": 1,
+    "order": "engine",
+    "highlight": "#eeff00",
+    "highlightOn": false
+  },
+  "plants": [
+    {
+      "path": "/Users/amad/code/plantstudio-web/plants/curvy maiden grass wrangly.json",
+      "name": "curvy maiden grass wrangly",
+      "across": 9,
+      "lift": 13.4,
+      "depth": 74.7,
+      "size": 1,
+      "turn": 0,
+      "rank": 1,
+      "start": 0,
+      "file": "../plants/curvy maiden grass wrangly.json"
+    },
+    {
+      "path": "/Users/amad/code/plantstudio-web/plants/violet-bigger-petals-only.json",
+      "name": "violet-bigger-petals-only",
+      "across": 47.9,
+      "lift": 71.1,
+      "depth": 192.9,
+      "size": 1,
+      "turn": 0,
+      "rank": 2,
+      "start": 0,
+      "file": "../plants/violet-bigger-petals-only.json"
+    }
+  ]
+}
