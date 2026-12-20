@@ -1,0 +1,3 @@
+# PlantStudio web
+
+@AGENTS.md
