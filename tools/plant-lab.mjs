@@ -2,8 +2,7 @@
 // The local server for plant-lab.html: serves the repo with caching off, so an edited
 // engine file is always fetched fresh, and tells the page when files under src/ or
 // data/ change. It also checks each changed .js file with `node --check`, so a syntax
-// error arrives with its file, line and column, and it serves the last commit's
-// engine under /lab/head/ for the "compare with last commit" view.
+// error arrives with its file, line and column.
 //
 // usage: node tools/plant-lab.mjs [--port 8124] [--no-open]
 
@@ -12,7 +11,7 @@ import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { existsSync, statSync, watch, watchFile } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -309,7 +308,7 @@ async function saveArrangement({ path, data, thumbnail }) {
   const plants = data.plants.map(({ missing: _, ...entry }) => ({
     ...entry, file: entry.path ? relative(folder, entry.path).split(sep).join('/') : entry.file,
   }));
-  const out = { format: ARRANGEMENT, version: 1, saved: new Date().toISOString(), camera: data.camera, scene: data.scene, plants };
+  const out = { format: ARRANGEMENT, version: 1, saved: new Date().toISOString(), camera: data.camera, scene: data.scene, paint: data.paint, plants };
   await mkdir(folder, { recursive: true });
   await writeFile(path, pretty(out) + '\n', 'utf8');
   console.log(`${exists ? 'saved' : 'created'} ${relative(ROOT, path).startsWith('..') ? path : relative(ROOT, path)}`);
@@ -435,15 +434,6 @@ const readJson = (request) => new Promise((done, fail) => {
 
 // ------------------------------------------------------------------ server
 
-async function serveHead(path, response) {
-  const file = normalize(path).replace(/^\/+/, '');
-  if (file.startsWith('..') || !/^(src|data)\//.test(file)) return notFound(response);
-  const { ok, stdout } = await run('git', ['show', `HEAD:${file}`], { encoding: 'latin1' });
-  if (!ok) return notFound(response, `${file} isn't in the last commit`);
-  response.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', ...NO_STORE });
-  response.end(Buffer.from(stdout, 'latin1'));
-}
-
 function notFound(response, message = 'Not found') {
   response.writeHead(404, { 'Content-Type': 'text/plain', ...NO_STORE });
   response.end(message);
@@ -467,7 +457,6 @@ const server = createServer(async (request, response) => {
       response.end(JSON.stringify({ root: ROOT, errors, changes }));
       return;
     }
-    if (path.startsWith('/lab/head/')) return await serveHead(path.slice('/lab/head/'.length), response);
     if (path === '/lab/libraries') {
       response.writeHead(200, { 'Content-Type': 'application/json', ...NO_STORE });
       response.end(JSON.stringify(await libraries()));

@@ -11,9 +11,15 @@ import { setupFullscreen } from './lab-fullscreen.js';
 const $ = (id) => document.getElementById(id);
 const STORE = 'plantArrange.v1';
 const SIZES = [['640x480', '640 × 480'], ['960x720', '960 × 720'], ['1280x960', '1280 × 960'], ['1920x1080', '1920 × 1080'], ['1080x1080', '1080 × 1080']];
-const CAMERA = { mode: 'flat', angle: 0, zoom: 2, pan: { x: 0, y: 0 }, distance: 800, rise: 150 };
+const CAMERA = { mode: 'flat', angle: 0, zoom: 2, pan: { x: 0, y: 0 }, distance: 800, rise: 150, spinSpeed: 45 };
 const SCENE = { size: '1280x960', bg: '#000000', draw: 'solids', smooth: false };
-const SPIN_DEGREES_PER_SECOND = 20;
+// ▶ Paint: when each plant paints. One after another, all together, or each a few seconds
+// after the one before; Custom uses each plant's own start.
+// each: 'file' paints every plant as its file says (the lab's Paint seconds and order), or
+// 'fixed': seconds and order for all.
+const PAINT = { timing: 'sequence', each: 'file', seconds: 6, gap: 1, order: 'engine', highlight: '#ff0000', highlightOn: true };
+const PAINT_FPS = 60;
+const TIMINGS = [['sequence', 'One after another'], ['together', 'Together'], ['stagger', 'Staggered'], ['custom', 'Custom starts']];
 
 function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
@@ -38,13 +44,13 @@ const stable = (value) => JSON.stringify(value, (_, x) => (x && typeof x === 'ob
 // A: the arrangement as it is in this browser (kept in localStorage, so a reload loses
 // nothing), with the file it came from and what that file held when last saved or opened.
 function fresh() {
-  return { file: null, name: 'Untitled', plants: [], camera: structuredClone(CAMERA), scene: { ...SCENE }, selected: null, saved: null };
+  return { file: null, name: 'Untitled', plants: [], camera: structuredClone(CAMERA), scene: { ...SCENE }, paint: { ...PAINT }, selected: null, saved: null };
 }
 function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE));
     if (saved && Array.isArray(saved.plants)) {
-      return { ...fresh(), ...saved, camera: { ...structuredClone(CAMERA), ...saved.camera }, scene: { ...SCENE, ...saved.scene } };
+      return { ...fresh(), ...saved, camera: { ...structuredClone(CAMERA), ...saved.camera }, scene: { ...SCENE, ...saved.scene }, paint: { ...PAINT, ...saved.paint, each: saved.paint?.each ?? 'file' } };
     }
   } catch { /* start fresh */ }
   return fresh();
@@ -61,8 +67,8 @@ function save() {
 // What a file holds; also what "unsaved" compares.
 function content() {
   return {
-    camera: A.camera, scene: A.scene,
-    plants: A.plants.map(({ path, name, across, lift, depth, size, turn }) => ({ path, name, across, lift, depth, size, turn })),
+    camera: A.camera, scene: A.scene, paint: A.paint,
+    plants: A.plants.map(({ path, name, across, lift, depth, size, turn, rank, start }) => ({ path, name, across, lift, depth, size, turn, rank, start })),
   };
 }
 const unsaved = () => (A.file || A.plants.length ? stable(content()) !== A.saved : false);
@@ -144,9 +150,11 @@ function call(type, job) {
 }
 
 function buildJob() {
+  spinTick();
   const [width, height] = A.scene.size.split('x').map(Number);
   return {
     width, height, bg: A.scene.bg, draw: A.scene.draw, smooth: A.scene.smooth, shapes: 'all', camera: A.camera,
+    paint: paintJob(),
     plants: A.plants.map((p) => {
       const file = files.get(p.path);
       if (!file?.data) return { key: null };
@@ -160,7 +168,7 @@ function buildJob() {
   };
 }
 
-let busy = false, want = false, last = null;
+let busy = false, want = false, last = null, lastAsked = 0;
 function requestRender() {
   want = true;
   pump();
@@ -169,12 +177,25 @@ async function pump() {
   if (busy || !want || !ready) return;
   busy = true;
   want = false;
+  if (painting || spinning) { // at most PAINT_FPS frames a second
+    const wait = lastAsked + 1000 / PAINT_FPS - performance.now();
+    if (wait > 1) await new Promise((done) => setTimeout(done, wait));
+  }
+  lastAsked = performance.now();
   const job = buildJob();
   try {
     const out = await call('scene', job);
     for (const entry of job.plants) if (entry.key) sent.set(entry.key, entry.version);
     for (const problem of out.problems) sent.delete(job.plants[problem.index]?.key); // send it whole next time
     showFrame(out);
+    let counted = false;
+    for (const info of out.plants) {
+      const id = A.plants[info.index]?.id;
+      if (id && shapeCounts.get(id) !== info.shapes) { shapeCounts.set(id, info.shapes); counted = true; }
+    }
+    if (counted && !painting) renderPanel(); // the Painting box's times
+    paintNext(job, out);
+    if (spinning) want = true;
     const lost = A.plants.filter((p) => files.get(p.path)?.missing).length;
     showProblems([
       ...out.problems.map((problem) => `${A.plants[problem.index]?.name ?? 'A plant'}: ${problem.message}`),
@@ -217,7 +238,10 @@ function showFrame(out) {
   }
   const shown = out.plants.length;
   $('timing').textContent = `draw ${fmt.format(out.drawMs)} ms`;
-  if (!dragging && !spinning) setStatus(`${shown} plant${shown === 1 ? '' : 's'} · ${A.scene.draw}${A.camera.mode === 'perspective' ? ' · perspective' : ''}${A.camera.angle ? ` · orbit ${fmt.format(A.camera.angle)}°` : ''}`);
+  if (paintAt != null) {
+    const total = paintLength();
+    setStatus(`${painting ? 'Painting' : 'Paused'} · ${fmt.format(Math.min(paintAt, total))} of ${fmt.format(total)} s`);
+  } else if (!dragging && !spinning) setStatus(`${shown} plant${shown === 1 ? '' : 's'} · ${A.scene.draw}${A.camera.mode === 'perspective' ? ' · perspective' : ''}${A.camera.angle ? ` · orbit ${fmt.format(A.camera.angle)}°` : ''}`);
 }
 
 function showProblems(list) {
@@ -260,7 +284,7 @@ async function addPlants() {
     if (out.cancelled) return;
     for (const file of out.plants) {
       files.set(file.path, { name: file.name, data: file.data, version: ++version, missing: false });
-      const plant = { id: uid(), path: file.path, name: file.name, across: nextAcross(), lift: 0, depth: 0, size: 1, turn: 0 };
+      const plant = { id: uid(), path: file.path, name: file.name, across: nextAcross(), lift: 0, depth: 0, size: 1, turn: 0, rank: Math.max(-1, ...A.plants.map((p) => p.rank ?? 0)) + 1, start: 0 };
       A.plants.push(plant);
       A.selected = plant.id;
       // the next one goes to the right of this one, before it's drawn: a rough width
@@ -315,7 +339,9 @@ function useArrangement({ path, name, data }) {
     file: path, name, selected: null,
     camera: { ...structuredClone(CAMERA), ...data.camera, pan: { ...CAMERA.pan, ...data.camera?.pan } },
     scene: { ...SCENE, ...data.scene },
-    plants: (data.plants ?? []).map((p) => ({
+    paint: { ...PAINT, ...data.paint },
+    plants: (data.plants ?? []).map((p, i) => ({
+      rank: p.rank ?? i, start: p.start ?? 0,
       id: uid(), path: p.path, name: p.name ?? p.path?.split('/').pop().replace(/\.json$/i, ''),
       across: p.across ?? 0, lift: p.lift ?? 0, depth: p.depth ?? 0, size: p.size ?? 1, turn: p.turn ?? 0,
     })),
@@ -510,10 +536,17 @@ function orbit(degrees) {
 }
 const wrap = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
 
-let spinning = false;
-async function spin() {
+// Spin: the camera orbits at its spin speed (degrees a second, like the lab's Spin speed).
+// The angle comes from the clock when each frame is asked for, and the next frame is asked
+// for as soon as one arrives, so it turns evenly however long a frame takes.
+let spinning = false, spinClock = null;
+function spinTick() {
+  if (spinning) A.camera.angle = wrap(spinClock.angle + ((A.camera.spinSpeed ?? 45) * (performance.now() - spinClock.since)) / 1000);
+}
+function spin() {
   const button = document.querySelector('[data-view="spin"]');
   if (spinning) {
+    spinTick();
     spinning = false;
     button.textContent = 'Spin';
     button.setAttribute('aria-pressed', 'false');
@@ -522,19 +555,10 @@ async function spin() {
     return;
   }
   spinning = true;
+  spinClock = { angle: A.camera.angle, since: performance.now() };
   button.textContent = '❚❚ Spin';
   button.setAttribute('aria-pressed', 'true');
-  let before = performance.now();
-  while (spinning) {
-    await new Promise(requestAnimationFrame);
-    const now = performance.now();
-    if (busy) continue;
-    A.camera.angle = wrap(A.camera.angle + (SPIN_DEGREES_PER_SECOND * Math.min(0.1, (now - before) / 1000)));
-    before = now;
-    save();
-    requestRender();
-    updateFields();
-  }
+  requestRender();
 }
 
 function savePng() {
@@ -575,6 +599,7 @@ document.addEventListener('keydown', (event) => {
   else if (event.key === '0') fit();
   else if (event.key === 'f') fullscreen.toggle();
   else if (event.key === 's') spin();
+  else if (event.key === 'p') paint();
   else return;
   event.preventDefault();
 });
@@ -588,6 +613,110 @@ function syncToolbar() {
 $('draw').addEventListener('change', (event) => { A.scene.draw = event.target.value; changed({ panel: true }); });
 $('cameraMode').addEventListener('change', (event) => { A.camera.mode = event.target.value; changed({ panel: true }); });
 $('addPlants').addEventListener('click', addPlants);
+
+// ------------------------------------------------------------------ ▶ Paint
+
+// Shapes each plant paints, from the last picture: like the lab, a plant never paints slower
+// than one shape a frame, so a plant of few shapes (Boxes) takes less than its seconds.
+const shapeCounts = new Map(); // plant id -> shapes
+// How long a plant of n shapes paints, exactly as the lab paces it: whole picture in its
+// seconds at PAINT_FPS, but at least one shape a frame.
+function paintTime(shapes, seconds) {
+  if (!shapes) return Math.max(0.1, seconds);
+  const step = Math.max(1, Math.ceil(shapes / (Math.max(0.1, seconds) * PAINT_FPS)));
+  return Math.ceil(shapes / step) / PAINT_FPS;
+}
+// A plant's painting: from its file, or the arrangement's same-for-all.
+function paintOf(p) {
+  const out = files.get(p.path)?.data?.output ?? {};
+  return A.paint.each === 'file'
+    ? { seconds: out.paintSeconds ?? 6, order: out.paintOrder ?? 'engine' }
+    : { seconds: A.paint.seconds, order: A.paint.order };
+}
+// The draw order: plants by rank (the list in the Painting box), then when each starts.
+const sequence = () => A.plants.map((p, i) => ({ p, i })).sort((a, b) => (a.p.rank ?? a.i) - (b.p.rank ?? b.i) || a.i - b.i).map(({ p }) => p);
+function schedule() {
+  const { timing, gap } = A.paint;
+  let next = 0;
+  return sequence().map((p, n) => {
+    const { seconds, order } = paintOf(p);
+    const own = paintTime(shapeCounts.get(p.id), seconds);
+    const start = timing === 'sequence' ? next : timing === 'stagger' ? n * gap : timing === 'custom' ? Math.max(0, p.start ?? 0) : 0;
+    next = start + own;
+    return { plant: p, index: A.plants.indexOf(p), seconds: own, start, order };
+  });
+}
+const paintLength = () => Math.max(0, ...schedule().map((s) => s.start + s.seconds));
+function moveInOrder(plant, by) {
+  const list = sequence(), from = list.indexOf(plant), to = from + by;
+  if (to < 0 || to >= list.length) return;
+  list.splice(to, 0, ...list.splice(from, 1));
+  list.forEach((p, n) => { p.rank = n; });
+  changed({ panel: true });
+}
+
+let paintAt = null, painting = false;
+// While painting, the time comes from the clock when each frame is asked for, and the next
+// is asked for as soon as one arrives (at most PAINT_FPS a second): no waiting on the screen.
+let clock = null;
+let outlines = {}, painted = {}; // newest shapes per plant ([from, to]), and how many each has shown
+function paintJob() {
+  if (paintAt == null) return null;
+  if (painting) paintAt = Math.min(paintLength(), clock.at + (performance.now() - clock.since) / 1000);
+  return {
+    at: paintAt, outline: painting ? outlines : null, order: A.paint.order, highlight: A.paint.highlightOn ? A.paint.highlight : null,
+    plants: schedule().map(({ index, start, seconds, order }) => ({ index, start, seconds, order })),
+  };
+}
+function showPaintButtons() {
+  $('paint').textContent = painting ? '❚❚ Paint' : paintAt != null ? '▶ Resume' : '▶ Paint';
+  $('paint').setAttribute('aria-pressed', String(painting));
+  $('paintClear').hidden = paintAt == null;
+}
+function paint() {
+  if (painting) { // pause where it is
+    paintJob();
+    painting = false;
+    showPaintButtons();
+    requestRender();
+    return;
+  }
+  if (!A.plants.length) return;
+  if (paintAt == null || paintAt >= paintLength()) paintAt = 0;
+  outlines = {};
+  painted = {};
+  clock = { at: paintAt, since: performance.now() };
+  painting = true;
+  showPaintButtons();
+  requestRender();
+}
+// After each frame while painting: the next one, or the end.
+function paintNext(job, out) {
+  if (!painting || !job.paint) return;
+  for (const { index, paint: progress } of out.plants) {
+    if (!progress) continue;
+    const before = painted[index] ?? progress.done;
+    if (progress.done !== before) outlines[index] = [before, progress.done];
+    if (progress.done >= progress.total) delete outlines[index]; // finished: no outline, as in the lab
+    painted[index] = progress.done;
+  }
+  if (job.paint.at >= paintLength()) {
+    painting = false;
+    paintAt = null;
+    showPaintButtons();
+    requestRender();
+    return;
+  }
+  want = true;
+}
+function unpaint() {
+  painting = false;
+  paintAt = null;
+  showPaintButtons();
+  requestRender();
+}
+$('paint').addEventListener('click', paint);
+$('paintClear').addEventListener('click', unpaint);
 
 // A number field bound to a getter and setter; updateFields refreshes them while dragging.
 const bound = [];
@@ -639,6 +768,42 @@ function renderPanel() {
     A.plants.length ? list : h('p', { class: 'muted' }, 'No plants yet. Add plant files saved in the plant lab; they stay linked, so saving one there updates it here.'),
     h('div', { class: 'field-row save-row' }, h('button', { disabled: !!needs, title: needs, onclick: addPlants }, 'Add plants…'))));
 
+  // painting
+  if (A.plants.length) {
+    const p = A.paint, times = new Map(schedule().map((s) => [s.plant, s]));
+    const order = h('ol', { class: 'paint-order' }, ...sequence().map((each, n, all) => {
+      const s = times.get(each);
+      return h('li', { class: each.id === A.selected ? 'selected' : '', onclick: () => select(each.id) },
+        h('span', { class: 'paint-name' }, files.get(each.path)?.name ?? each.name),
+        p.timing === 'custom'
+          ? h('label', { class: 'paint-start', onclick: (event) => event.stopPropagation() }, 'starts ',
+            h('input', { type: 'number', min: 0, step: 0.5, value: String(each.start ?? 0), oninput: (event) => { const v = Number(event.target.value); if (Number.isFinite(v)) { each.start = Math.max(0, v); changed(); } } }), ' s')
+          : h('small', { class: 'muted' }, `${fmt.format(s.start)}–${fmt.format(s.start + s.seconds)} s`),
+        h('button', { class: 'square', title: 'Earlier', disabled: n === 0, onclick: (event) => { event.stopPropagation(); moveInOrder(each, -1); } }, '▲'),
+        h('button', { class: 'square', title: 'Later', disabled: n === all.length - 1, onclick: (event) => { event.stopPropagation(); moveInOrder(each, 1); } }, '▼'));
+    }));
+    out.push(h('fieldset', {}, h('legend', {}, 'Painting'),
+      h('p', { class: 'muted' }, `▶ Paint lays the picture down shape by shape, plants in this order. It only decides when shapes appear: what's in front stays in front, so a plant painted later grows in behind. ${fmt.format(paintLength())} s in all.`),
+      order,
+      h('div', { class: 'fields' },
+        h('label', { class: 'field' }, h('span', {}, 'Timing'), h('select', { onchange: (event) => { p.timing = event.target.value; changed({ panel: true }); } },
+          ...TIMINGS.map(([value, label]) => h('option', { value, selected: value === p.timing }, label)))),
+        h('label', { class: 'field', title: 'As in its file: each plant paints with the Paint seconds and order saved with it in the lab' }, h('span', {}, 'Each'),
+          h('select', { onchange: (event) => { p.each = event.target.value; changed({ panel: true }); } },
+            h('option', { value: 'file', selected: p.each === 'file' }, 'As in its file'),
+            h('option', { value: 'fixed', selected: p.each === 'fixed' }, 'Same for all'))),
+        p.each === 'fixed' ? numberField('Seconds', () => p.seconds, (v) => { p.seconds = Math.max(0.1, v); }, { step: 0.5, min: 0.1, unit: 's a plant, at most', title: 'Like the lab, a plant paints at least one shape a frame, so one with few shapes is quicker' }) : null,
+        p.timing === 'stagger' ? numberField('Gap', () => p.gap, (v) => { p.gap = Math.max(0, v); }, { step: 0.25, min: 0, unit: 's between starts' }) : null,
+        p.each === 'file' ? null : h('label', { class: 'field', title: 'Engine: the order the original paints (back to front in Solids). Walk: the order the plant was walked, from the root out' }, h('span', {}, 'Shapes'),
+          h('select', { onchange: (event) => { p.order = event.target.value; changed(); } },
+            h('option', { value: 'engine', selected: p.order === 'engine' }, 'Engine order'),
+            h('option', { value: 'walk', selected: p.order === 'walk' }, 'Walk order'))),
+        h('span', { class: 'field check', title: 'Outline the shapes just painted, as the lab does' },
+          h('input', { type: 'checkbox', id: 'highlightOn', checked: p.highlightOn, onchange: (event) => { p.highlightOn = event.target.checked; changed(); } }),
+          h('label', { for: 'highlightOn' }, 'Highlight new shapes'),
+          h('input', { type: 'color', value: p.highlight, oninput: (event) => { p.highlight = event.target.value; changed(); } })))));
+  }
+
   // the selected plant
   const plant = selectedPlant();
   if (plant) {
@@ -668,6 +833,10 @@ function renderPanel() {
     h('div', { class: 'fields' },
       numberField('Orbit', () => cam.angle, (v) => { cam.angle = wrap(v); }, { step: 15, unit: '°', title: 'Turns the camera around the middle of the arrangement' }),
       numberField('Zoom', () => cam.zoom, (v) => { cam.zoom = Math.max(0.05, v); }, { step: 0.1, unit: 'px per mm' }),
+      numberField('Spin', () => cam.spinSpeed ?? 45, (v) => {
+        if (spinning) { spinTick(); spinClock = { angle: cam.angle, since: performance.now() }; } // keep the angle as the speed changes
+        cam.spinSpeed = v;
+      }, { step: 5, unit: '° a second', title: 'How fast Spin orbits the camera (negative: the other way)' }),
       perspective ? numberField('Lens', () => cam.distance, (v) => { cam.distance = Math.max(10, v); }, { step: 50, unit: 'mm to the stage', title: 'Shorter: things shrink faster with distance' }) : null,
       perspective ? numberField('Horizon', () => cam.rise, (v) => { cam.rise = v; }, { step: 10, unit: 'px above the ground', title: 'How far up the picture the furthest plants rise' }) : null),
     h('div', { class: 'field-row save-row' },

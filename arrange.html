@@ -36,6 +36,8 @@
               <option value="perspective">Perspective</option>
             </select>
           </label>
+          <button id="paint" title="Paint the arrangement one shape at a time, plant by plant in the draw order (p). Again to pause">▶ Paint</button>
+          <button id="paintClear" class="square" title="Stop painting and show the whole picture" hidden>■</button>
           <span id="state" class="plant-state"></span>
         </div>
 
@@ -54,7 +56,7 @@
             <button id="fullscreen" title="Fullscreen (F)">⛶</button>
           </div>
         </div>
-        <p class="view-hint muted" id="viewHint">Click a plant to select it, drag to move it · drag empty space to move the view · scroll to zoom · ← → orbit · 0 fits · s spins · F fullscreen</p>
+        <p class="view-hint muted" id="viewHint">Click a plant to select it, drag to move it · drag empty space to move the view · scroll to zoom · ← → orbit · 0 fits · s spins · p paints · F fullscreen</p>
         <div id="problems" aria-live="polite"></div>
       </section>
 

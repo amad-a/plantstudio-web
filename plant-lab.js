@@ -31,7 +31,7 @@ const DEFAULTS = {
   library: null, plant: null, file: null, age: null, showInfo: false,
   draw: 'solids', lineWidth: 1, gradient: 0, bg: '#000000', rotation: { x: 0, y: 0, z: 0 }, zoom: 1, pan: { x: 0, y: 0 }, fit: 'age', size: '640x480',
   overgrowth: { days: 0, rate: 3, mode: 'wake' }, fps: 24, paintOrder: 'engine', paintSeconds: 6, spinSpeed: 45, shapes: 'all', highlight: '#ff0000', highlightOn: true, pngScale: 1, smooth: false, hiddenParts: [], videoFormat: 'prores', videoHold: 2,
-  overrides: {}, views: {}, snapSaved: {}, tab: 'pipeline', editor: 'vscode', compare: false, timeout: 10,
+  overrides: {}, views: {}, snapSaved: {}, tab: 'pipeline', editor: 'vscode', timeout: 10,
 };
 // How a plant is shown. Each plant keeps its own (S.views), so switching plants doesn't
 // carry one plant's angle or hidden parts over to the next.
@@ -55,6 +55,7 @@ let S = (() => {
     }
     delete saved.gradients;
     delete saved.saveFile; // "Save as" into a .pla is gone: plants are snapshots now
+    delete saved.compare; // Compare with last commit is gone
     // The default background went from white to black: views that only had the old
     // default get the new one. Plant files keep whatever background they saved.
     if (!saved.blackDefault) {
@@ -207,7 +208,6 @@ class Engine {
 }
 
 const main = new Engine('');
-const head = new Engine('/lab/head/');
 
 const syntaxBlocked = () => [...problems.keys()].some((key) => key.startsWith('syntax:'));
 
@@ -234,29 +234,12 @@ async function startEngines() {
     history.replaceState(null, '', location.pathname);
     try { await openFile(await post('/lab/plant/read', { path: decodeURIComponent(wanted[1]) })); } catch (error) { setStatus(`Couldn't open it: ${error.message}`); }
   }
-  if (S.compare) startCompare();
   await loadPlantInfo();
-}
-
-async function startCompare() {
-  if (!root) {
-    problems.set('compare', { type: 'error', phase: 'compare', message: 'Comparing needs the lab server (node tools/plant-lab.mjs), which serves the last commit\'s code.' });
-    renderProblems();
-    return;
-  }
-  try {
-    await head.start();
-    problems.delete('compare');
-    requestCompare();
-  } catch (error) {
-    engineFailed(error, 'compare');
-  }
 }
 
 function restartEngines(reason) {
   setStatus(reason);
   main.stop();
-  head.stop();
   startEngines();
 }
 
@@ -331,23 +314,13 @@ function buildJob() {
     paint: painted == null ? null : { fraction: painted, order: S.paintOrder },
   };
 }
-const jobKey = (job) => JSON.stringify(job);
-
-let wantMain = false, mainBusy = false, wantCompare = false, compareBusy = false, playing = false;
+let wantMain = false, mainBusy = false, playing = false;
 let fullscreen = null; // lab-fullscreen.js, set up with the view buttons
 let painted = null; // a paused ▶ Paint: the fraction of the shapes painted (see paint())
-let lastMainFrame = null, lastCompareFrame = null;
 
 function requestRender() {
   wantMain = true;
   pumpMain();
-  requestCompare();
-}
-
-function requestCompare() {
-  if (!S.compare) return;
-  wantCompare = true;
-  pumpCompare();
 }
 
 async function pumpMain() {
@@ -359,40 +332,16 @@ async function pumpMain() {
     const message = await main.call('render', job);
     if (message.type === 'frame') {
       showFrame($('canvas'), message);
-      lastMainFrame = { key: jobKey(job), pixels: new Uint32Array(message.pixels.slice(0)) };
       afterFrame(message);
       problems.delete('runtime');
       problems.delete('timeout');
       renderProblems();
-      showDiff();
     }
   } catch (error) {
     engineFailed(error, 'main');
   } finally {
     mainBusy = false;
     if (wantMain) pumpMain();
-  }
-}
-
-async function pumpCompare() {
-  if (compareBusy || !wantCompare || !head.alive || !baseValues || playing) return;
-  compareBusy = true;
-  wantCompare = false;
-  const job = buildJob();
-  try {
-    const message = await head.call('render', job);
-    if (message.type === 'frame') {
-      showFrame($('compareCanvas'), message);
-      lastCompareFrame = { key: jobKey(job), pixels: new Uint32Array(message.pixels.slice(0)) };
-      problems.delete('compare');
-      renderProblems();
-      showDiff();
-    }
-  } catch (error) {
-    engineFailed(error, 'compare');
-  } finally {
-    compareBusy = false;
-    if (wantCompare) pumpCompare();
   }
 }
 
@@ -404,18 +353,6 @@ function showFrame(canvas, message) {
   }
   const data = new Uint8ClampedArray(message.pixels);
   canvas.getContext('2d').putImageData(new ImageData(data, message.width, message.height), 0, 0);
-}
-
-function showDiff() {
-  const out = $('diffCount');
-  if (!S.compare || !lastMainFrame || !lastCompareFrame || lastMainFrame.key !== lastCompareFrame.key) {
-    out.textContent = '';
-    return;
-  }
-  const a = lastMainFrame.pixels, b = lastCompareFrame.pixels;
-  let differ = 0;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) differ++;
-  out.textContent = differ ? `· ${differ.toLocaleString()} pixels differ` : '· identical';
 }
 
 function afterFrame(message) {
@@ -528,7 +465,6 @@ async function play() {
     showPlayButtons();
     save();
     renderProblems();
-    requestCompare();
   }
 }
 $('play').addEventListener('click', play);
@@ -891,7 +827,7 @@ function canvasPoint(canvas, event) {
   return { x: ((event.clientX - box.left) / box.width) * canvas.width, y: ((event.clientY - box.top) / box.height) * canvas.height, ratio: canvas.width / box.width };
 }
 
-for (const canvas of [$('canvas'), $('compareCanvas')]) {
+for (const canvas of [$('canvas')]) {
   let drag = null;
   canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas.addEventListener('pointerdown', (event) => {
@@ -967,23 +903,6 @@ $('draw').addEventListener('change', (event) => {
   S.draw = event.target.value;
   save();
   requestRender();
-});
-$('compare').checked = S.compare;
-function applyCompare() {
-  $('compareView').hidden = !S.compare;
-  $('mainCaption').hidden = !S.compare;
-  if (!S.compare) {
-    head.stop();
-    problems.delete('compare');
-    renderProblems();
-  } else if (main.alive && !head.alive) {
-    startCompare();
-  }
-}
-$('compare').addEventListener('change', (event) => {
-  S.compare = event.target.checked;
-  save();
-  applyCompare();
 });
 $('manualReload').addEventListener('click', () => restartEngines('Reloading the engine…'));
 
@@ -1765,18 +1684,16 @@ const HINTS = [
 const hintFor = (message) => HINTS.find(([pattern]) => pattern.test(message))?.[1];
 
 // The first stack frame inside the repo's code, ignoring the lab's own worker.
-function repoFrame(stack, preferHead) {
-  const frames = [...String(stack).matchAll(/https?:\/\/[^/\s]+\/((?:lab\/head\/)?[\w./-]+\.m?js)(?:\?[^:\s)]*)?:(\d+):(\d+)/g)]
+function repoFrame(stack) {
+  const frames = [...String(stack).matchAll(/https?:\/\/[^/\s]+\/([\w./-]+\.m?js)(?:\?[^:\s)]*)?:(\d+):(\d+)/g)]
     .map(([, file, line, column]) => ({ file, line: Number(line), column: Number(column) }));
-  const inSrc = frames.filter((f) => /^(lab\/head\/)?src\//.test(f.file));
-  const pick = (preferHead ? inSrc.find((f) => f.file.startsWith('lab/head/')) : inSrc.find((f) => !f.file.startsWith('lab/head/'))) ?? inSrc[0];
-  return pick ?? null;
+  return frames.find((f) => /^src\//.test(f.file)) ?? null;
 }
 
 function engineFailed(error, which) {
   const info = error?.lab ?? { type: 'error', phase: 'page', name: error?.name, message: error?.message ?? String(error), stack: error?.stack ?? '' };
   if (info.quiet) return;
-  const key = which === 'compare' ? 'compare' : info.phase === 'timeout' ? 'timeout' : 'runtime';
+  const key = info.phase === 'timeout' ? 'timeout' : 'runtime';
   problems.set(key, { ...info, which });
   setStatus(info.phase === 'timeout' ? 'The engine was stopped' : 'Error; see above the chart');
   renderProblems();
@@ -1792,9 +1709,7 @@ function renderProblems() {
 
 function locationBlock(file, line, column, mark) {
   const wrap = h('div');
-  const shownFile = file.replace(/^lab\/head\//, '');
-  wrap.append(h('p', {}, 'At ', openLink(`${shownFile}:${line}${column ? `:${column}` : ''}`, shownFile, line, column ?? 1),
-    file.startsWith('lab/head/') ? h('span', { class: 'muted' }, ' (the last commit\'s copy)') : ''));
+  wrap.append(h('p', {}, 'At ', openLink(`${file}:${line}${column ? `:${column}` : ''}`, file, line, column ?? 1)));
   source(file).then((text) => wrap.append(excerpt(text, line, { mark }))).catch(() => {});
   return wrap;
 }
@@ -1802,7 +1717,7 @@ function locationBlock(file, line, column, mark) {
 function problemCard(key, p) {
   if (p.warn) return h('div', { class: 'problem warn' }, h('h3', {}, p.title), h('p', {}, p.message));
   const card = h('div', { class: 'problem' });
-  const retry = h('button', { onclick: () => { problems.delete(key); renderProblems(); key === 'compare' ? startCompare() : restartEngines('Trying again…'); } }, 'Try again');
+  const retry = h('button', { onclick: () => { problems.delete(key); renderProblems(); restartEngines('Trying again…'); } }, 'Try again');
 
   if (key.startsWith('syntax:')) {
     card.append(h('h3', {}, `Syntax error in ${p.file}${p.line ? `:${p.line}` : ''}`), h('p', { class: 'mono' }, p.message));
@@ -1824,15 +1739,14 @@ function problemCard(key, p) {
     info: 'Couldn\'t read the plant', 'grow or draw': 'Error while growing or drawing', play: 'Error while growing', paint: 'Error while painting',
     async: 'Error in the engine', page: 'Error in the lab page',
   };
-  const prefix = key === 'compare' ? 'Last-commit engine: ' : '';
-  card.append(h('h3', {}, prefix + (titles[p.phase] ?? 'Error')), h('p', { class: 'mono' }, `${p.name && p.name !== 'Error' ? `${p.name}: ` : ''}${p.message}`));
+  card.append(h('h3', {}, titles[p.phase] ?? 'Error'), h('p', { class: 'mono' }, `${p.name && p.name !== 'Error' ? `${p.name}: ` : ''}${p.message}`));
   const hint = hintFor(p.message);
   if (hint) card.append(h('p', {}, hint));
   if (p.phase === 'import' && p.file) card.append(h('p', { class: 'muted' }, `While importing ${p.file} or a file it imports. A syntax error's exact place appears here when the lab server checks the file.`));
-  const frame = repoFrame(p.stack, key === 'compare');
+  const frame = repoFrame(p.stack);
   if (frame) card.append(locationBlock(frame.file, frame.line, frame.column, 'bad'));
   if (p.stack) card.append(h('details', {}, h('summary', {}, 'Full stack'), h('pre', { class: 'stack' }, p.stack)));
-  if (key !== 'compare') card.append(h('p', { class: 'muted' }, 'The picture is from your last working code. Fix it and save; the lab reloads by itself.'));
+  card.append(h('p', { class: 'muted' }, 'The picture is from your last working code. Fix it and save; the lab reloads by itself.'));
   card.append(h('div', { class: 'actions' }, retry));
   return card;
 }
@@ -1864,7 +1778,6 @@ function refreshStatus() {
 
 function onFileChange(event) {
   sources.delete(event.file);
-  sources.delete(`lab/head/${event.file}`);
   const time = new Date().toLocaleTimeString();
   reloadLog.push({ time, ...event });
   const key = `syntax:${event.file}`;
@@ -1877,7 +1790,6 @@ function onFileChange(event) {
     problems.delete('page');
     renderProblems();
     if (!syntaxBlocked()) {
-      lastMainFrame = null;
       restartEngines(`Reloaded after saving ${event.file}`);
     }
   }
@@ -1901,7 +1813,6 @@ function connect() {
 async function boot() {
   buildTabs();
   renderPanel();
-  applyCompare();
   try {
     const response = await fetch('/lab/status', { cache: 'no-store' });
     if (!response.ok) throw new Error(String(response.status));

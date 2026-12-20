@@ -24,3 +24,13 @@
 
 #canvas.dragging { cursor: grabbing; }
 #canvas.panning { cursor: move; }
+
+.paint-order { margin: 4px 0 8px; padding-left: 22px; display: flex; flex-direction: column; gap: 2px; }
+.paint-order li { cursor: pointer; padding: 1px 4px; border: 1px solid transparent; }
+.paint-order li > * { vertical-align: middle; }
+.paint-order li.selected { border-color: var(--accent); background: var(--lite); }
+.paint-order li { display: list-item; }
+.paint-order li .paint-name { display: inline-block; min-width: 150px; font-weight: 600; }
+.paint-order li small, .paint-order li .paint-start { display: inline-block; min-width: 110px; }
+.paint-order li .paint-start input { width: 56px; }
+.paint-order li button.square { min-width: 22px; width: 22px; padding: 0; min-height: 18px; margin-left: 2px; }

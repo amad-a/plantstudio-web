@@ -2,8 +2,7 @@
 // worker every time you save an engine file, so each one imports the code as it is
 // now, and if your edit loops forever the page can stop this worker and keep going.
 //
-// The engine is imported from `?base=` (default: the working copy; /lab/head/ is the
-// last commit, served by tools/plant-lab.mjs), so the same worker can draw both.
+// The engine is imported from `?base=` (default: the working copy).
 
 const BASE = new URL(self.location.href).searchParams.get('base') || './';
 let LIBRARIES = ['Wildflowers', 'Garden flowers', 'Garden plants', 'Bushes and shrubs', 'Grassy plants', 'New version 2 plants', 'Strange breeder plants'];
@@ -60,8 +59,7 @@ async function init() {
     Object.assign(E, module);
   }
   installPartKinds();
-  // Fade colours (plant.js FADE_FIELDS) act like any other parameter; older engine code
-  // (Compare with last commit) may not have them.
+  // Fade colours (plant.js FADE_FIELDS) act like any other parameter.
   FIELDS = [...E.PARAMS.filter((param) => param.type !== 'header'), ...(E.FADE_FIELDS ?? [])];
   BY_ID = new Map(FIELDS.map((param) => [param.id, param]));
   // The lab server lists every .pla in data/; without it, the bundled seven.
@@ -641,9 +639,10 @@ function placeOnStage(entry, camera, width, height) {
   };
 }
 
-async function scene(job) {
-  const { raster, surface, turtle } = rasterFor(job.width, job.height);
-  raster.smooth = !!job.smooth;
+// Every placed plant drawn by the original code, its shapes kept: in Solids as finish()
+// hands them over, sorted; in Wire frames and Boxes as they're walked (they don't sort).
+async function buildScene(job) {
+  const { surface, turtle } = rasterFor(job.width, job.height);
   const placed = [], problems = [];
   for (const [index, entry] of job.plants.entries()) {
     if (!entry.key) continue;
@@ -657,65 +656,169 @@ async function scene(job) {
     }
   }
   placed.sort((a, b) => a.where.z - b.where.z || a.index - b.index); // back to front
-  const optionsFor = (entry) => ({
-    ...E.DRAW_MODES[job.draw], ...(entry.lineWidth > 1 ? { outlineWidth: entry.lineWidth } : {}), ...(entry.gradient > 0 ? { fillGradient: entry.gradient / 100 } : {}),
-  });
-  const bounds = new Map();
-  const grow = (index, item) => {
-    const b = bounds.get(index) ?? { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-    for (const [x, y] of item.points) { b.left = Math.min(b.left, x); b.right = Math.max(b.right, x); b.top = Math.min(b.top, y); b.bottom = Math.max(b.bottom, y); }
-    bounds.set(index, b);
-  };
-  const turn = ({ held, entry, where }) => {
-    const { plant } = held;
-    plant.xRotation = where.turn; plant.yRotation = entry.rotation?.y ?? 0; plant.zRotation = entry.rotation?.z ?? 0;
-    return plant;
-  };
-  const started = performance.now();
-  raster.clear(hex(job.bg));
+  const lists = [];
   E.POSING.drawingForOutput = true;
   try {
-    if (job.draw === 'solids') {
-      const lists = placed.map((p) => {
-        const items = [];
-        surface.paint = (item) => items.push(item); // finish() hands over its sorted list
-        try { turn(p).drawOn(turtle, optionsFor(p.entry), p.where.scale, p.where.x, p.where.y); } finally { delete surface.paint; }
-        const keep = keeps({ hidden: p.entry.hidden, shapes: job.shapes });
-        return { p, items, at: 0, keep, options: optionsFor(p.entry) };
-      });
-      for (;;) {
-        let next = null;
-        for (const list of lists) {
-          if (list.at >= list.items.length) continue;
-          const key = list.items[list.at].zForSorting + list.p.where.z;
-          if (!next || key < next.key) next = { list, key };
-        }
-        if (!next) break;
-        const { list } = next, item = list.items[list.at++];
-        if (list.keep && !list.keep(item)) continue;
-        surface.options = list.options;
-        raster.owner = list.p.index + 1;
-        surface.paint(item);
-        grow(list.p.index, item);
-      }
-    } else {
-      for (const p of placed) {
-        const keep = keeps({ hidden: p.entry.hidden, shapes: job.shapes });
-        const paint = surface.paint;
-        surface.paint = function (item) { if (keep && !keep(item)) return; grow(p.index, item); paint.call(this, item); };
-        raster.owner = p.index + 1;
-        try { turn(p).drawOn(turtle, optionsFor(p.entry), p.where.scale, p.where.x, p.where.y); } finally { delete surface.paint; }
-      }
+    for (const p of placed) {
+      const { plant } = p.held;
+      plant.xRotation = p.where.turn; plant.yRotation = p.entry.rotation?.y ?? 0; plant.zRotation = p.entry.rotation?.z ?? 0;
+      const options = {
+        ...E.DRAW_MODES[job.draw], ...(p.entry.lineWidth > 1 ? { outlineWidth: p.entry.lineWidth } : {}), ...(p.entry.gradient > 0 ? { fillGradient: p.entry.gradient / 100 } : {}),
+      };
+      const items = [];
+      let walk = null;
+      surface.paint = (item) => items.push(item);
+      const finish = surface.finish;
+      surface.finish = function () {
+        walk = this.recording ? this.primitives.slice() : null;
+        return finish.call(this);
+      };
+      try { plant.drawOn(turtle, options, p.where.scale, p.where.x, p.where.y); } finally { delete surface.paint; delete surface.finish; }
+      const keep = keeps({ hidden: p.entry.hidden, shapes: job.shapes });
+      const kept = keep ? items.filter(keep) : items;
+      lists.push({ p, items: kept, walk: walk && keep ? walk.filter(keep) : walk, options });
     }
   } finally {
     E.POSING.drawingForOutput = false;
+  }
+  return { placed, problems, lists };
+}
+
+const growBounds = (b, item) => {
+  for (const [x, y] of item.points) { b.left = Math.min(b.left, x); b.right = Math.max(b.right, x); b.top = Math.min(b.top, y); b.bottom = Math.max(b.bottom, y); }
+};
+const noBounds = () => ({ left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
+const sceneResult = (job, raster, started, built, problems, extra) => ({
+  width: job.width, height: job.height, pixels: raster.pixels.slice(), owners: raster.owners.slice(),
+  drawMs: performance.now() - started, builtMs: built, problems,
+  plants: extra,
+});
+
+async function scene(job) {
+  if (job.paint) return paintedScene(job);
+  paintSession = null;
+  const { raster, surface } = rasterFor(job.width, job.height);
+  raster.smooth = !!job.smooth;
+  const started = performance.now();
+  const { placed, problems, lists } = await buildScene(job);
+  const built = performance.now() - started;
+  const bounds = new Map(lists.map((list) => [list.p.index, noBounds()]));
+  const put = (list, item) => {
+    surface.options = list.options;
+    raster.owner = list.p.index + 1;
+    surface.paint(item);
+    growBounds(bounds.get(list.p.index), item);
+  };
+  raster.clear(hex(job.bg));
+  try {
+    if (job.draw === 'solids') {
+      const at = lists.map(() => 0);
+      for (;;) {
+        let next = -1, best = 0;
+        for (let k = 0; k < lists.length; k++) {
+          if (at[k] >= lists[k].items.length) continue;
+          const key = lists[k].items[at[k]].zForSorting + lists[k].p.where.z;
+          if (next < 0 || key < best) { next = k; best = key; }
+        }
+        if (next < 0) break;
+        put(lists[next], lists[next].items[at[next]++]);
+      }
+    } else {
+      for (const list of lists) for (const item of list.items) put(list, item); // whole plants, back to front
+    }
+  } finally {
     raster.owner = 0;
   }
-  return {
-    width: job.width, height: job.height, pixels: raster.pixels.slice(), owners: raster.owners.slice(),
-    drawMs: performance.now() - started, problems,
-    plants: placed.map(({ index, where, held }) => ({ index, x: where.x, y: where.y, scale: where.scale, day: held.plant.age, bounds: bounds.get(index) ?? null })),
-  };
+  const byIndex = new Map(lists.map((list) => [list.p.index, list]));
+  return sceneResult(job, raster, started, built, problems, placed.map(({ index, where, held }) => ({
+    index, x: where.x, y: where.y, scale: where.scale, day: held.plant.age,
+    bounds: Number.isFinite(bounds.get(index)?.left) ? bounds.get(index) : null, paint: null, shapes: byIndex.get(index)?.items.length ?? 0,
+  })));
+}
+
+// ▶ Paint (job.paint = { at: seconds, plants: [{ index, start, seconds, order }], outline,
+// highlight }). Each plant shows the first part of its shapes, in its painting order, from
+// its start for its seconds, as the lab paces it. Like the lab, a frame only adds the new
+// shapes: each plant paints into a layer of its own, kept between frames, and the layers
+// are put together back to front. In Wire frames and Boxes that is exactly how the picture
+// is made; in Solids a plant in front still covers one behind, and where plants overlap,
+// their weaving (the merge) shows when painting ends and the page draws the whole picture.
+let paintSession = null;
+async function paintedScene(job) {
+  const paint = job.paint;
+  const key = JSON.stringify({
+    width: job.width, height: job.height, bg: job.bg, draw: job.draw, smooth: job.smooth, shapes: job.shapes, camera: job.camera,
+    plants: job.plants.map(({ data: _, ...entry }) => entry), orders: paint.plants.map(({ index, order }) => [index, order]),
+  });
+  const started = performance.now();
+  let built = 0;
+  if (paintSession?.key !== key) {
+    const { placed, problems, lists } = await buildScene(job);
+    built = performance.now() - started;
+    const old = paintSession?.layers ?? [];
+    paintSession = {
+      key, placed, problems,
+      layers: lists.map((list, k) => {
+        const layer = old[k]?.width === job.width && old[k]?.height === job.height ? old[k] : new E.Raster(job.width, job.height);
+        layer.smooth = !!job.smooth;
+        layer.clear(hex(job.bg));
+        const order = paint.plants.find((each) => each.index === list.p.index)?.order;
+        return Object.assign(layer, { list, ordered: order === 'walk' && list.walk ? list.walk : list.items, done: 0, box: noBounds() });
+      }),
+    };
+  }
+  const { surface } = rasterFor(job.width, job.height);
+  const { raster } = rasterFor(job.width, job.height);
+  const own = surface.raster;
+  const fresh = [];
+  try {
+    for (const layer of paintSession.layers) {
+      const { list, ordered } = layer;
+      const timing = paint.plants.find((each) => each.index === list.p.index);
+      const f = timing ? Math.min(1, Math.max(0, (paint.at - timing.start) / Math.max(0.001, timing.seconds))) : 1;
+      const target = Math.round(f * ordered.length);
+      if (target < layer.done) { layer.clear(hex(job.bg)); layer.done = 0; layer.box = noBounds(); } // went back
+      surface.raster = layer;
+      surface.options = list.options;
+      layer.owner = list.p.index + 1;
+      for (let i = layer.done; i < target; i++) { surface.paint(ordered[i]); growBounds(layer.box, ordered[i]); }
+      layer.owner = 0;
+      layer.done = target;
+      const range = paint.highlight && paint.outline?.[list.p.index];
+      if (range) fresh.push(...ordered.slice(range[0], Math.min(target, range[1])));
+    }
+  } finally {
+    surface.raster = own;
+  }
+  // The layers, back to front: a layer's pixels are the ones its plant has painted.
+  raster.clear(hex(job.bg));
+  const pixels = raster.pixels, owners = raster.owners;
+  for (const layer of paintSession.layers) {
+    if (!layer.done) continue;
+    const from = layer.pixels, mine = layer.owners;
+    for (let i = 0; i < mine.length; i++) if (mine[i]) { pixels[i] = from[i]; owners[i] = mine[i]; }
+  }
+  if (fresh.length) {
+    const kept = owners.slice(), colour = hex(paint.highlight); // outlines aren't any plant's
+    for (const item of fresh) {
+      const p = item.points.map(([x, y]) => [Math.round(x), Math.round(y)]);
+      for (let k = 0; k < p.length; k++) {
+        if (p.length === 2 && k === 1) break;
+        const a = p[k], b = p[(k + 1) % p.length];
+        raster.line(a[0], a[1], b[0], b[1], colour, 2);
+      }
+    }
+    owners.set(kept);
+  }
+  const byIndex = new Map(paintSession.layers.map((layer) => [layer.list.p.index, layer]));
+  return sceneResult(job, raster, started, built, paintSession.problems, paintSession.placed.map(({ index, where, held }) => {
+    const layer = byIndex.get(index);
+    return {
+      index, x: where.x, y: where.y, scale: where.scale, day: held.plant.age,
+      bounds: layer && Number.isFinite(layer.box.left) ? layer.box : null,
+      paint: layer ? { done: layer.done, total: layer.ordered.length } : null, shapes: layer?.ordered.length ?? 0,
+    };
+  }));
 }
 
 // ------------------------------------------------------------------ messages

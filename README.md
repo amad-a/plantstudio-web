@@ -189,8 +189,13 @@ node tools/plant-lab.mjs      # serves the repo at http://127.0.0.1:8124/plant-l
   one-plant arrangement is pixel for pixel the lab's picture. In Solids the plants' sorted
   shapes are then merged by depth, so overlapping plants weave together; Wire frames and
   Boxes don't sort, so plants paint whole, back to front, like PlantStudio's own window.
-- **Compare with last commit** draws the same plant with the code from `git HEAD` beside
-  yours, and counts the pixels that differ.
+  **▶ Paint** lays an arrangement down shape by shape, plants in a draw order you set
+  (▲ ▼ in Painting), one after another, together, staggered or from custom starts. Each plant
+  paints with the Paint seconds and order saved in its file, paced like the lab (at least a
+  shape a frame), or all with the same. Like the lab, a frame only adds new shapes: each
+  plant paints into its own layer and the layers stack back to front, so a plant painted
+  later grows in behind one in front of it. In Wire frames and Boxes the last frame is the
+  picture; in Solids, where overlapping plants weave together, the weave appears at the end.
 
 ## Videos
 

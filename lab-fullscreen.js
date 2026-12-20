@@ -34,6 +34,6 @@ export function setupFullscreen(stage, button) {
   });
   window.addEventListener('resize', () => { if (isFull()) size(); });
   size();
-  // The pictures change size (another picture size, Compare on or off): call this after.
+  // The picture changes size (another picture size): call this after.
   return { toggle, size: () => { if (isFull()) size(); } };
 }

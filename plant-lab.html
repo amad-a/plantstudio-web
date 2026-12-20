@@ -47,9 +47,6 @@
           </select>
         </label>
         <span class="check" title="Off: Bresenham's algorithm, hard pixels like the original. On: antialiased lines (Raster.lineSmooth). Triangle fills stay hard-edged."><input type="checkbox" id="smooth"><label for="smooth">Smooth lines</label></span>
-        <span class="check" title="Draw the same settings with the code from your last git commit, side by side">
-          <input type="checkbox" id="compare"><label for="compare">Compare with last commit</label>
-        </span>
       </div>
 
       <div class="toolbar age">
@@ -94,11 +91,6 @@
       <div class="stage" id="stage">
         <figure class="view">
           <canvas id="canvas" width="640" height="480"></canvas>
-          <figcaption id="mainCaption" hidden>Your code</figcaption>
-        </figure>
-        <figure class="view" id="compareView" hidden>
-          <canvas id="compareCanvas" width="640" height="480"></canvas>
-          <figcaption>Last commit <span id="diffCount" class="muted"></span></figcaption>
         </figure>
         <div class="stale" id="stale" hidden>last working drawing</div>
         <div class="view-tools" role="toolbar" aria-label="View">
